@@ -82,6 +82,7 @@ static int map_special_key(sapp_keycode k) {
         case SAPP_KEYCODE_F6:           return CORE_KEY_F6;
         case SAPP_KEYCODE_F7:           return CORE_KEY_F7;
         case SAPP_KEYCODE_F8:           return CORE_KEY_F8;
+        case SAPP_KEYCODE_GRAVE_ACCENT: return CORE_KEY_LEFTARROW;   // same place as the C64's <- key
         default:                        return 0;
     }
 }
@@ -122,6 +123,7 @@ void input_handle_event(const sapp_event* ev) {
                 }
                 is.c64_down[k] = down;
                 enqueue(down, k);
+                if (ev->key_code == SAPP_KEYCODE_GRAVE_ACCENT) is.suppress_char = down;   // it's <-, not `
             }
             break;
         }

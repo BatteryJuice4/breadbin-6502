@@ -110,6 +110,9 @@ static const struct { const char* name; int key; } c64_special[] = {
     { "F5", CORE_KEY_F5 }, { "F6", CORE_KEY_F6 }, { "F7", CORE_KEY_F7 }, { "F8", CORE_KEY_F8 },
     { "Space", CORE_KEY_SPACE }, { "Return", CORE_KEY_RETURN }, { "RunStop", CORE_KEY_STOP },
     { "Restore", CORE_KEY_RESTORE }, { "Del", CORE_KEY_DEL }, { "Home", CORE_KEY_HOME },
+    { "CrsrUp", CORE_KEY_CSRUP }, { "CrsrDown", CORE_KEY_CSRDOWN },          // launcher 0.10.0+
+    { "CrsrLeft", CORE_KEY_CSRLEFT }, { "CrsrRight", CORE_KEY_CSRRIGHT },
+    { "LeftArrow", CORE_KEY_LEFTARROW }, { "Plus", '+' }, { "Minus", '-' },
 };
 
 int input_c64_key_from_name(const char* name) {

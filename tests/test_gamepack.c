@@ -181,6 +181,37 @@ static void test_load(void) {
           strstr(warns, "unknown key \"speed\""), "load warnings: %s", warns);
 }
 
+// Keyboard games (launcher 0.10.0): actions left empty stay unbound (no default pad
+// buttons either), a gamepad can press cursor keys and symbols, and the drive can be
+// required with fast loading allowed.
+static void test_keyboard_game(void) {
+    gamepack_t p;
+    settings_t d;
+    settings_default(&d);
+    CHECK(parse(&p, &d,
+        "id = \"kb\"\ntitle = \"KB\"\nmedia = \"disk\"\n"
+        "[load]\ndrive = \"required\"\n"
+        "[input.default]\nup = []\ndown = []\nleft = []\nright = []\nfire = []\n"
+        "[input.c64_keys]\nCrsrUp = \"Gamepad_Up\"\nCrsrLeft = \"Gamepad_LStick_Left\"\n"
+        "LeftArrow = \"Gamepad_B\"\nPlus = \"Gamepad_RB\"\nMinus = \"Gamepad_LB\"\nReturn = \"Gamepad_A\"\n"),
+        "keyboard pack: %s", err);
+    CHECK(strstr(warns, "c64_keys") == NULL && strstr(warns, "drive") == NULL, "warnings: %s", warns);
+    CHECK(p.drive == GAMEPACK_DRIVE_REQUIRED, "drive = required");
+    for (int a = 0; a < INPUT_ACTION_COUNT; a++) {
+        for (int b = 0; b < INPUT_MAX_BINDS; b++) CHECK(d.input.keys[a][b] == 0, "action %d still bound", a);
+    }
+    CHECK(d.input.pad_c64_key[GAMEPAD_UP] == CORE_KEY_CSRUP && d.input.pad_c64_key[GAMEPAD_LS_LEFT] == CORE_KEY_CSRLEFT &&
+          d.input.pad_c64_key[GAMEPAD_B] == CORE_KEY_LEFTARROW && d.input.pad_c64_key[GAMEPAD_RB] == '+' &&
+          d.input.pad_c64_key[GAMEPAD_LB] == '-' && d.input.pad_c64_key[GAMEPAD_A] == CORE_KEY_RETURN, "c64 keys");
+    CHECK(!strcmp(input_c64_key_name('+'), "Plus") && input_c64_key_from_name("crsrdown") == CORE_KEY_CSRDOWN, "names");
+    // An action that only lists keys still gets the default pad buttons.
+    settings_default(&d);
+    CHECK(parse(&p, &d, "id = \"kb\"\ntitle = \"KB\"\n[input.default]\nup = \"W\"\nfire = []\n"), "%s", err);
+    CHECK(d.input.keys[INPUT_UP][0] == input_key_from_name("W") && d.input.keys[INPUT_UP][1] == input_key_from_name("Gamepad_Up"),
+          "keys-only action lost its pad default");
+    CHECK(d.input.keys[INPUT_FIRE][0] == 0, "empty fire bound");
+}
+
 static void test_documented_keys(void) {
     const char* names[] = { "A", "Z", "0", "9", "Space", "Enter", "Escape", "Tab", "Backspace", "Up", "Down",
                             "Left", "Right", "LCtrl", "RCtrl", "LShift", "RShift", "LAlt", "RAlt", "F1", "F12",
@@ -216,6 +247,7 @@ int main(int argc, char** argv) {
     test_versions();
     test_hashes();
     test_load();
+    test_keyboard_game();
     if (failures == 0) printf("test_gamepack: all passed\n");
     return failures ? 1 : 0;
 }

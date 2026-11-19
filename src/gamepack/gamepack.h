@@ -38,6 +38,7 @@ enum {
     GAMEPACK_DRIVE_AUTO = 0,    // the emulated 1541 if the user installed a 1541 ROM, else the LOAD trap
     GAMEPACK_DRIVE_1541,        // the game needs the real drive (fastloader, protection): ask for the ROM
     GAMEPACK_DRIVE_NONE,        // always the LOAD trap
+    GAMEPACK_DRIVE_REQUIRED,    // needs the drive (files read with OPEN/GET, ...): ask for the ROM, fast loading allowed
 };
 
 typedef struct {

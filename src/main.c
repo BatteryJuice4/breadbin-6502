@@ -1625,7 +1625,7 @@ static void check_playable(void) {
                  "%s needs the original Commodore system ROMs. Put your own dumps named kernal.rom, "
                  "basic.rom and chargen.rom in this folder, then start again:\n%.600s",
                  p->title, app.sysrom_dir ? app.sysrom_dir : dir);
-    } else if (p->drive == GAMEPACK_DRIVE_1541 && !app.roms.has_1541) {
+    } else if ((p->drive == GAMEPACK_DRIVE_1541 || p->drive == GAMEPACK_DRIVE_REQUIRED) && !app.roms.has_1541) {
         char dir[1024] = "the --sysroms folder";
         if (!app.sysrom_dir) platform_system_rom_dir(dir, sizeof(dir));
         snprintf(app.ui.blocked, sizeof(app.ui.blocked),

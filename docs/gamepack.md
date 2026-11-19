@@ -56,7 +56,7 @@ known_sha1   = []          # SHA-1 of the game data (see below); for disk/tape g
 file        = ""           # file to LOAD; "" = the first one on the disk/tape
 done_pc     = 0x0810       # loading is over when the CPU runs this address
 done_frames = 300          # ... or this many frames after the reset (when done_pc isn't set)
-drive       = "auto"       # "auto" (default) | "1541" | "none": which drive disks go to (launcher 0.6.0+)
+drive       = "auto"       # "auto" (default) | "required" | "1541" | "none": which drive disks go to (launcher 0.6.0+)
 
 [input.default]            # default keys; players can rebind them in the menu
 up    = "Up"
@@ -102,6 +102,11 @@ Letters `A`-`Z`, digits `0`-`9`, `Space`, `Enter`, `Escape`, `Tab`, `Backspace`,
 to the joystick don't also type on the C64 keyboard, so a game that needs a typed key
 (for example `P` for pause) just works as long as that key isn't bound.
 
+A game played on the keyboard (cursor keys, space bar) can leave actions unbound with an
+empty list, `up = []` (launcher 0.10.0+): that action then gets no keys and no default
+gamepad buttons, so the arrow keys and Space type on the C64. Give gamepad players the
+keys they need with `[input.c64_keys]` instead.
+
 Gamepad buttons (launcher 0.4.0+) go in the same lists (up to 4 entries per action), Xbox layout:
 `Gamepad_A`, `Gamepad_B`, `Gamepad_X`, `Gamepad_Y`, `Gamepad_LB`, `Gamepad_RB`,
 `Gamepad_LT`, `Gamepad_RT`, `Gamepad_Back`, `Gamepad_Start`, `Gamepad_Guide`,
@@ -114,7 +119,8 @@ opens the menu.
 `[input.c64_keys]` (launcher 0.7.0+) lets gamepad players press the C64 keys a game needs
 outside the joystick, such as F1 to start or F3 for two players: each entry is a C64 key
 name with one gamepad button or a list of them. C64 key names: `F1`-`F8`, `Space`,
-`Return`, `RunStop`, `Restore`, `Del`, `Home`, the letters `A`-`Z` and digits `0`-`9`.
+`Return`, `RunStop`, `Restore`, `Del`, `Home`, the letters `A`-`Z` and digits `0`-`9`, and
+(launcher 0.10.0+) `CrsrUp`, `CrsrDown`, `CrsrLeft`, `CrsrRight`, `LeftArrow`, `Plus`, `Minus`.
 Only gamepad buttons can be listed (keyboard players type C64 keys directly), and not
 Start or Guide (they open the menu). A button bound to a key shouldn't also be a joystick
 button. The Input tab lists these bindings; players can change them in their settings
@@ -161,9 +167,12 @@ picture or sound until loading is over.
   instantly: when the game calls the KERNAL's LOAD routine, the launcher hands over the
   file directly (a `.g64` through the sectors decoded from it). Games with their own fast
   loader don't work this way. `.prg` and `.t64` always load this way.
-- `drive` in `[load]` chooses: `"auto"` uses the 1541 when its ROM is installed, `"1541"`
-  means the game needs the real drive for every load (the launcher asks the player for the
-  ROM instead of starting, and fast loading is off), `"none"` always uses the instant LOAD.
+- `drive` in `[load]` chooses: `"auto"` uses the 1541 when its ROM is installed;
+  `"required"` (launcher 0.10.0+) means the game can't run without the drive (it reads
+  files with OPEN/GET, or saves), so the launcher asks the player for the ROM instead of
+  starting, but fast loading stays on for plain LOADs; `"1541"` means the game needs the
+  real drive for every load (asks for the ROM too, and fast loading is off); `"none"`
+  always uses the instant LOAD.
 - When a game **writes to its disk** in the 1541 (high scores, saved games), the written
   disk is kept as a save copy in the player's settings folder
   (`disks/<game id>/<disk SHA-1>.g64`) and used instead of the original next time. The

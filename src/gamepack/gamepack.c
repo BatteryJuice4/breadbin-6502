@@ -223,8 +223,9 @@ bool gamepack_parse(const char* text, size_t len, gamepack_t* out, settings_t* d
         if (tu_get_string(ld, "drive", drive, sizeof(drive), &w, "load")) {
             if (!strcmp(drive, "auto")) p.drive = GAMEPACK_DRIVE_AUTO;
             else if (!strcmp(drive, "1541")) p.drive = GAMEPACK_DRIVE_1541;
+            else if (!strcmp(drive, "required")) p.drive = GAMEPACK_DRIVE_REQUIRED;
             else if (!strcmp(drive, "none")) p.drive = GAMEPACK_DRIVE_NONE;
-            else tu_warn(&w, "[load] drive: expected \"auto\", \"1541\" or \"none\"");
+            else tu_warn(&w, "[load] drive: expected \"auto\", \"required\", \"1541\" or \"none\"");
         }
     } else if (ld.type != TOML_UNKNOWN) {
         tu_warn(&w, "[game] load: expected a table");
@@ -239,10 +240,19 @@ bool gamepack_parse(const char* text, size_t len, gamepack_t* out, settings_t* d
         if (def.type == TOML_TABLE) {
             static const char* const def_keys[] = { "up", "down", "left", "right", "fire", "menu", NULL };
             check_keys(def, def_keys, &w, "input.default");
+            bool unbound[INPUT_ACTION_COUNT] = { false };
             for (int a = 0; a < INPUT_ACTION_COUNT; a++) {
-                tu_get_keys(def, settings_action_key((input_action_t)a), d.input.keys[a], INPUT_MAX_BINDS, &w, "input.default");
+                const char* name = settings_action_key((input_action_t)a);
+                tu_get_keys(def, name, d.input.keys[a], INPUT_MAX_BINDS, &w, "input.default");
+                const toml_datum_t e = toml_get(def, name);
+                unbound[a] = e.type == TOML_ARRAY && e.u.arr.size == 0;
             }
             settings_add_default_gamepad(&d.input);    // packs that list only keys still work with a pad
+            // ... except actions the pack leaves empty on purpose ("up = []"): keyboard
+            // games, whose arrow keys and space bar then type on the C64 keyboard.
+            for (int a = 0; a < INPUT_ACTION_COUNT; a++) {
+                if (unbound[a]) memset(d.input.keys[a], 0, sizeof(d.input.keys[a]));
+            }
             int menu[1] = { 0 };
             if (tu_get_keys(def, "menu", menu, 1, &w, "input.default")) {
                 if (menu[0]) d.input.menu_key = menu[0];
