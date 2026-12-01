@@ -12,7 +12,10 @@ Repo-specific rules:
   config-driven options instead.
 - **Only `src/core/core_chips.c` includes chips headers.** It uses the patched copies in
   `src/core/patched/` (`c64.h`: expansion port, NTSC machine; `m6569.h`: NTSC timing;
-  `c1530.h`: bigger tape buffer), not the originals in `external/chips/`. Changes in them
+  `c1530.h`: bigger tape buffer; `m6581.h`: integer sample sums), not the originals in
+  `external/chips/`. Speed patches must leave pictures, sound and state bit-identical:
+  compare `--headless --random-input N --checksum` runs before and after (a cartridge
+  game and a disk game with the drive). Changes in them
   are marked `BREADBIN PATCH`. Everything else goes through `src/core/core.h`.
 - `core_t` (it holds a `c64_t`, framebuffer `alignas(64)`) needs 64-byte alignment: only
   allocate it through `core_alloc()` in `core_chips.c`, never plain `malloc`. CI's
@@ -39,7 +42,10 @@ Repo-specific rules:
   Tracing only observes: never in states, replays or fingerprints. `generated/` is
   git-ignored (recompiled C is ROM-derived).
 - Recompiled code (`docs/recomp.md`): `core_set_recomp()` + the bridge in `core_chips.c`
-  (`bb_rc_cycle`, `rc_prologue`, `rc_run`), mirroring `m6502_tick()` piece by piece.
+  (`bb_rc_cycle`, `rc_prologue`, `rc_run`, `rc_lookup`), mirroring `m6502_tick()` piece
+  by piece. ABI 2: several entries per address, `BB_RC_FOLDED` ones need the cartridge
+  mapped; disk/tape games match via `core_set_media_sha1()`. Hooks at opcode fetches see
+  the registers generated code holds (`bb_rc_cycle` syncs them on SYNC cycles).
   `src/core/recomp_abi.h` must stay identical to breadbin-recomp's `runtime/bb_rc_abi.h`.
   Interpreter and generated code share `core_after_cpu()` (bus + hooks), so new per-cycle
   hooks go there. Game repos set `BB_RECOMP_SOURCES`/`BB_RECOMP_INCLUDE`; `--core recomp`.
@@ -62,11 +68,17 @@ Repo-specific rules:
 - Extended view: `src/video/view.c` (`video_view_rect`, pure and tested in
   `test_settings`) picks the shown rectangle; display only, the VIC still draws its fixed
   392-pixel screen, so emulation (sprite collisions included) never depends on it.
+- Keyboard (`src/input/input.c`): typing mode (characters, a typed key held until its
+  key-up, CTRL/C= combos via `combo_key`) or positional mode (`[input] keyboard =
+  "positional"`, `map_positional_key`, core codes `CORE_KEY_MATRIX(column, line)` =
+  0x80-0xBF, registered in `core_register_keys`, also after loading a state). Tested in
+  `tests/test_gamepad.c` with made-up sokol events.
 - Diagnostic replays live in `src/replay/`. Every emulated frame in the app goes
   through `step_frame()` in `main.c` (live or replayed input, cheats, autostart,
   fingerprint), so anything that affects emulation must happen there or at game
   load, never elsewhere, or replays stop matching. `--record FILE --headless --frames N`
-  and `--replay FILE --verify` make and check replays without a window.
+  and `--replay FILE --verify` make and check replays without a window;
+  `--random-input SEED` plays any game headless (joystick + the pack's gamepad C64 keys).
 - Gamepads: `src/platform/gamepad*.c` (own code, no library): `gamepad_evdev.c` (Linux and
   FreeBSD, `<dev/evdev/input.h>`;
   pure `evpad_*` model tested in `tests/test_gamepad.c` with made-up devices, plus a
