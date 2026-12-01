@@ -55,6 +55,12 @@ Repo-specific rules:
   hooks go there. Game repos set `BB_RECOMP_SOURCES`/`BB_RECOMP_INCLUDE`; `--core recomp`.
   `tests/test_recomp.c` (hand-written program, PAL/NTSC, VIC stalls) must keep matching
   the interpreter frame by frame; `recomp_lockstep` checks real games.
+- Decomp overrides (`docs/decomp.md`, ABI `src/core/decomp_abi.h`): hand-written C
+  for a game's subroutines from its `<game>-decomp` repo (`BB_DECOMP_SOURCES`, defines
+  `bb_dc_get_program()`). Check mode only so far: `core_set_overrides()` + `dc_*` in
+  `core_chips.c` (entry at the opcode fetch, override on a private overlay, original
+  followed to its RTS, registers/cycles/writes compared; interrupt, DMA stall or I/O
+  inside = not compared). `tests/test_decomp.c`; `decomp_check` tool for real games.
 - Mods live in `src/mods/` (strict zip reader, `mod.toml` parser, inline/IPS/BPS
   patches, `modset` = validation, load order, cheats, install). Format: `docs/mods.md`.
   Packages are untrusted input: keep the size caps and the data-files-only rule.

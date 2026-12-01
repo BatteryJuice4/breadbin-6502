@@ -23,6 +23,7 @@
 #include "core/core.h"
 #include "core/cart.h"
 #include "core/recomp_abi.h"
+#include "core/decomp_abi.h"
 #include "rom/sha1.h"
 
 #include <stddef.h>
@@ -46,6 +47,10 @@
 #define CORE_NTSC_DISPLAY_Y 28
 // NTSC C64 pixel aspect ratio (8.18 MHz dot clock vs. NTSC square-pixel 6.136 MHz)
 #define CORE_NTSC_PIXEL_ASPECT 0.75f
+
+#define CORE_DC_MAX_WRITES 512
+enum { CORE_DC_OK, CORE_DC_INTERRUPT, CORE_DC_DMA, CORE_DC_IO, CORE_DC_LONG };
+#define CORE_DC_MAX_CYCLES 2000000u     // a "call" that never returns isn't one
 
 // Why the interpreter runs while recompiled code is active (core_recomp_stats).
 enum { CORE_RC_WHY_NO_CODE, CORE_RC_WHY_FRAME_END, CORE_RC_WHY_INTERRUPT, CORE_RC_WHY_COUNT };
@@ -100,6 +105,26 @@ struct core {
     uint64_t rc_interp[CORE_RC_WHY_COUNT];  // interpreted cycles while active, by reason
     int rc_why;                 // why the interpreter runs now (CORE_RC_WHY_*)
     uint32_t* rc_misses;        // per address: interpreted fetches with no generated entry (or NULL)
+    // decomp overrides, check mode (core_set_overrides)
+    const bb_dc_program* dc_prog;
+    uint16_t* dc_index;         // per address: 1 + index into dc_prog->list (0 = none)
+    core_override_stats_t* dc_stats;
+    bool dc_match;              // dc_prog->sha1 is the loaded game
+    struct {
+        bool active;            // a call is being followed
+        bool spoiled;           // not comparable (why: dc.why)
+        uint8_t why;            // CORE_DC_* below
+        uint32_t idx;
+        uint16_t ret;           // opcode fetch that ends the call (return address)
+        uint8_t s;              // S at entry
+        uint64_t start;         // machine cycle of the entry fetch
+        bb_dc entry;            // registers at entry
+        bb_dc expect;           // what the override said
+        bool expect_bad;        // the override touched I/O or wrote too much
+        uint16_t ew, aw;        // expected / actual writes
+        uint16_t eaddr[CORE_DC_MAX_WRITES], aaddr[CORE_DC_MAX_WRITES];
+        uint8_t evalue[CORE_DC_MAX_WRITES], avalue[CORE_DC_MAX_WRITES];
+    } dc;
 };
 
 #define CORE_KERNAL_LOAD 0xFFD5
@@ -242,6 +267,8 @@ void core_destroy(core_t* core) {
         free(core->coverage_ops);
         free(core->rc_first);
         free(core->rc_misses);
+        free(core->dc_index);
+        free(core->dc_stats);
         core_free(core);
     }
 }
@@ -307,6 +334,157 @@ static bool core_trap_load(core_t* core) {
 }
 
 // Called after every tick in which the CPU fetches an opcode.
+// ---- decomp overrides, check mode (decomp_abi.h, docs/decomp.md) ------------------
+// At the entry fetch of a routine with an override, the override runs on a private
+// overlay of memory; the original then runs as usual and is followed until the RTS
+// that pops the return address on top of the stack at entry. Its writes, registers
+// and cycle count are compared with the override's. Calls the original couldn't run
+// undisturbed (an interrupt, a VIC DMA stall, I/O) aren't compared. Observation only.
+
+static inline uint64_t dc_now(const core_t* core) {
+    return core->frame_count * core->cycles_per_frame + core->frame_cycle;
+}
+
+static inline bool dc_is_io(const core_t* core, uint16_t a) {
+    return a < 2 || (core->sys.io_mapped && (a & 0xF000) == 0xD000);
+}
+
+uint8_t bb_dc_read(bb_dc* m, uint16_t addr) {
+    core_t* core = m->machine;
+    if (dc_is_io(core, addr)) {
+        core->dc.expect_bad = true;
+        return 0xFF;
+    }
+    for (uint32_t i = core->dc.ew; i-- > 0;) {
+        if (core->dc.eaddr[i] == addr) return core->dc.evalue[i];
+    }
+    return mem_rd(&core->sys.mem_cpu, addr);
+}
+
+void bb_dc_write(bb_dc* m, uint16_t addr, uint8_t value) {
+    core_t* core = m->machine;
+    if (dc_is_io(core, addr)) {
+        core->dc.expect_bad = true;
+        return;
+    }
+    for (uint32_t i = 0; i < core->dc.ew; i++) {
+        if (core->dc.eaddr[i] == addr) {
+            core->dc.evalue[i] = value;
+            return;
+        }
+    }
+    if (core->dc.ew == CORE_DC_MAX_WRITES) {
+        core->dc.expect_bad = true;
+        return;
+    }
+    core->dc.eaddr[core->dc.ew] = addr;
+    core->dc.evalue[core->dc.ew++] = value;
+}
+
+static void dc_spoil(core_t* core, uint8_t why) {
+    if (!core->dc.spoiled) {
+        core->dc.spoiled = true;
+        core->dc.why = why;
+    }
+}
+
+#define DC_SAY(...) do { if (len < sizeof(msg)) len += (size_t)snprintf(msg + len, sizeof(msg) - len, __VA_ARGS__); } while (0)
+
+static void dc_finish(core_t* core) {
+    core_override_stats_t* st = &core->dc_stats[core->dc.idx];
+    core->dc.active = false;
+    if (core->dc.spoiled) {
+        switch (core->dc.why) {
+            case CORE_DC_INTERRUPT: st->skipped_interrupt++; break;
+            case CORE_DC_DMA: st->skipped_dma++; break;
+            case CORE_DC_IO: st->skipped_io++; break;
+            default: st->skipped_other++; break;
+        }
+        return;
+    }
+    st->checked++;
+    const m6502_t* c = &core->sys.cpu;
+    const bb_dc* e = &core->dc.expect;
+    const uint32_t cycles = (uint32_t)(dc_now(core) - core->dc.start);
+    char msg[sizeof(st->first_mismatch) - 100];    // room for the prefix
+    size_t len = 0;
+    if (core->dc.expect_bad) DC_SAY("the override used I/O or $00/$01, or wrote over %d bytes; ", CORE_DC_MAX_WRITES);
+    if (e->cycles != cycles) DC_SAY("cycles %u, original %u; ", (unsigned)e->cycles, (unsigned)cycles);
+    if (e->a != c->A) DC_SAY("A $%02X, original $%02X; ", e->a, c->A);
+    if (e->x != c->X) DC_SAY("X $%02X, original $%02X; ", e->x, c->X);
+    if (e->y != c->Y) DC_SAY("Y $%02X, original $%02X; ", e->y, c->Y);
+    if ((e->p ^ c->P) & 0xCF) DC_SAY("P $%02X, original $%02X; ", e->p & 0xCF, c->P & 0xCF);
+    // Final value of each address the original wrote, against the override's.
+    uint32_t unique = 0;
+    for (uint32_t i = 0; i < core->dc.aw; i++) {
+        const uint16_t a = core->dc.aaddr[i];
+        bool later = false;
+        for (uint32_t j = i + 1; j < core->dc.aw && !later; j++) later = core->dc.aaddr[j] == a;
+        if (later) continue;
+        unique++;
+        uint32_t k = 0;
+        while (k < core->dc.ew && core->dc.eaddr[k] != a) k++;
+        if (k == core->dc.ew) DC_SAY("didn't write $%04X (original $%02X); ", a, core->dc.avalue[i]);
+        else if (core->dc.evalue[k] != core->dc.avalue[i]) DC_SAY("$%04X = $%02X, original $%02X; ", a, core->dc.evalue[k], core->dc.avalue[i]);
+    }
+    if (unique != core->dc.ew) {
+        for (uint32_t k = 0; k < core->dc.ew; k++) {
+            bool found = false;
+            for (uint32_t i = 0; i < core->dc.aw && !found; i++) found = core->dc.aaddr[i] == core->dc.eaddr[k];
+            if (!found) DC_SAY("wrote $%04X = $%02X, the original didn't; ", core->dc.eaddr[k], core->dc.evalue[k]);
+        }
+    }
+    if (!len) {
+        st->matched++;
+        return;
+    }
+    if (st->mismatched++ == 0) {
+        const bb_dc* in = &core->dc.entry;
+        snprintf(st->first_mismatch, sizeof(st->first_mismatch), "frame %llu, entry A=$%02X X=$%02X Y=$%02X P=$%02X: %s",
+                 (unsigned long long)core->frame_count, in->a, in->x, in->y, in->p & 0xCF, msg);
+    }
+}
+
+static void dc_on_fetch(core_t* core, uint16_t addr) {
+    if (core->dc.active) {
+        if (addr == core->dc.ret && core->sys.cpu.S == (uint8_t)(core->dc.s + 2)) dc_finish(core);
+        else if (dc_now(core) - core->dc.start > CORE_DC_MAX_CYCLES) { dc_spoil(core, CORE_DC_LONG); dc_finish(core); }
+        if (core->dc.active) return;
+    }
+    const uint16_t i = core->dc_index[addr];
+    if (!i) return;
+    const m6502_t* c = &core->sys.cpu;
+    const uint8_t* ram = core->sys.ram;
+    core->dc.active = true;
+    core->dc.spoiled = false;
+    core->dc.why = CORE_DC_OK;
+    core->dc.idx = i - 1u;
+    core->dc.s = c->S;
+    core->dc.ret = (uint16_t)((ram[0x100 + (uint8_t)(c->S + 1)] | ram[0x100 + (uint8_t)(c->S + 2)] << 8) + 1);
+    core->dc.start = dc_now(core);
+    core->dc.ew = core->dc.aw = 0;
+    core->dc.expect_bad = false;
+    core->dc.entry = (bb_dc){ .a = c->A, .x = c->X, .y = c->Y, .s = c->S, .p = c->P, .machine = core };
+    core->dc.expect = core->dc.entry;
+    core->dc_stats[core->dc.idx].calls++;
+    core->dc_prog->list[core->dc.idx].fn(&core->dc.expect);
+}
+
+// Every machine cycle while a call is followed.
+static void dc_cycle(core_t* core, uint64_t pins) {
+    const uint16_t a = M6502_GET_ADDR(pins);
+    if (pins & M6502_RW) {
+        if (pins & M6502_RDY) dc_spoil(core, CORE_DC_DMA);
+        if (a >= 0xFFFA && !(pins & M6502_SYNC)) dc_spoil(core, CORE_DC_INTERRUPT);
+    } else if (core->dc.aw < CORE_DC_MAX_WRITES) {
+        core->dc.aaddr[core->dc.aw] = a;
+        core->dc.avalue[core->dc.aw++] = M6502_GET_DATA(pins);
+    } else {
+        dc_spoil(core, CORE_DC_LONG);
+    }
+    if (dc_is_io(core, a)) dc_spoil(core, CORE_DC_IO);
+}
+
 static uint64_t core_on_fetch(core_t* core, uint64_t pins) {
     const uint16_t addr = M6502_GET_ADDR(pins);
     // A fetch held by RDY (VIC DMA) shows up on several ticks; act once.
@@ -321,6 +499,7 @@ static uint64_t core_on_fetch(core_t* core, uint64_t pins) {
             core->coverage_ops[(size_t)addr * 32 + (op >> 3)] |= (uint8_t)(1u << (op & 7));
         }
         core->load_rts = (addr == CORE_KERNAL_LOAD) && core->file_fn && core_trap_load(core);
+        if (core->dc_match) dc_on_fetch(core, addr);
     }
     if (core->load_rts && addr == CORE_KERNAL_LOAD) {
         // The memory read for this fetch already happened; replace the opcode
@@ -340,6 +519,7 @@ static inline uint64_t core_after_cpu(core_t* core, uint64_t pins) {
     } else {
         core->prev_sync = -1;
     }
+    if (core->dc.active && !core->dc.spoiled) dc_cycle(core, pins);
     // CPU write cycles are never stretched by RDY, so each write shows up once.
     if (core->watch_writes && !(pins & M6502_RW)) {
         const uint16_t addr = M6502_GET_ADDR(pins);
@@ -504,6 +684,8 @@ void core_run_frame(core_t* core) {
 static void rc_update_match(core_t* core) {
     const char* game = core->has_cart ? core->cart_sha1 : core->media_sha1;
     core->rc_match = core->rc_prog && game[0] && !strcmp(core->rc_prog->sha1, game);
+    core->dc_match = core->dc_prog && game[0] && !strcmp(core->dc_prog->sha1, game);
+    core->dc.active = false;
 }
 
 void core_set_media_sha1(core_t* core, const char* sha1) {
@@ -561,6 +743,55 @@ bool core_recomp_active(const core_t* core) {
 
 uint64_t core_recomp_cycles(const core_t* core) {
     return core->rc_cycles;
+}
+
+bool core_set_overrides(core_t* core, const bb_dc_program* prog, char* why, size_t n) {
+    free(core->dc_index);
+    free(core->dc_stats);
+    core->dc_index = NULL;
+    core->dc_stats = NULL;
+    core->dc_prog = NULL;
+    core->dc_match = false;
+    core->dc.active = false;
+    if (!prog) return true;
+    if (prog->abi != BB_DC_ABI_VERSION) {
+        snprintf(why, n, "the overrides use ABI %u, this launcher %u", (unsigned)prog->abi, BB_DC_ABI_VERSION);
+        return false;
+    }
+    core->dc_index = calloc(0x10000, sizeof(uint16_t));
+    core->dc_stats = calloc(prog->count ? prog->count : 1, sizeof(core_override_stats_t));
+    if (!core->dc_index || !core->dc_stats || prog->count >= 0xFFFF) {
+        snprintf(why, n, "out of memory");
+        core_set_overrides(core, NULL, NULL, 0);
+        return false;
+    }
+    for (uint32_t i = 0; i < prog->count; i++) {
+        const bb_dc_override* o = &prog->list[i];
+        if (!o->fn || core->dc_index[o->addr]) {
+            snprintf(why, n, "override %s at $%04X: %s", o->name ? o->name : "?", o->addr,
+                     o->fn ? "a second override for the same address" : "no function");
+            core_set_overrides(core, NULL, NULL, 0);
+            return false;
+        }
+        core->dc_index[o->addr] = (uint16_t)(i + 1);
+        core->dc_stats[i].addr = o->addr;
+        core->dc_stats[i].name = o->name ? o->name : "";
+    }
+    core->dc_prog = prog;
+    rc_update_match(core);
+    if (!core->dc_match) {
+        snprintf(why, n, "the overrides are for game %s, not the one loaded", prog->sha1);
+        return false;
+    }
+    return true;
+}
+
+int core_override_count(const core_t* core) {
+    return core->dc_prog ? (int)core->dc_prog->count : 0;
+}
+
+const core_override_stats_t* core_override_stats(const core_t* core, int i) {
+    return core->dc_stats && i >= 0 && i < core_override_count(core) ? &core->dc_stats[i] : NULL;
 }
 
 core_recomp_stats_t core_recomp_stats(const core_t* core) {

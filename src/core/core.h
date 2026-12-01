@@ -247,6 +247,25 @@ bool core_recomp_misses_enable(core_t* core, bool on);   // false: out of memory
 const uint32_t* core_recomp_misses(const core_t* core);
 void core_recomp_misses_clear(core_t* core);
 
+// Decomp overrides (decomp_abi.h, docs/decomp.md): hand-written C for a game's
+// subroutines, from its <game>-decomp repo. Check mode: the original code still runs;
+// at each call the override runs on a private copy of memory and its registers,
+// cycle count and writes are compared with what the original then does. Calls an
+// interrupt, a VIC DMA stall or I/O got in the way of aren't compared. Observation
+// only: never in states, replays or fingerprints. Only active for the game the
+// program names (like core_set_recomp). NULL removes them.
+struct bb_dc_program;
+typedef struct {
+    const char* name;
+    uint16_t addr;
+    uint32_t calls, checked, matched, mismatched;
+    uint32_t skipped_interrupt, skipped_dma, skipped_io, skipped_other;
+    char first_mismatch[384];
+} core_override_stats_t;
+bool core_set_overrides(core_t* core, const struct bb_dc_program* program, char* why, size_t why_size);
+int core_override_count(const core_t* core);
+const core_override_stats_t* core_override_stats(const core_t* core, int i);
+
 // ---- write watches (script mods) ---------------------------------------------
 // Record CPU writes to chosen addresses. Events are collected during a frame and
 // read after it (in order), so nothing runs in the middle of emulation. A frame

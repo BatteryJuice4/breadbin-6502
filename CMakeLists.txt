@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(breadbin-6502 VERSION 0.12.0 LANGUAGES C CXX)
+project(breadbin-6502 VERSION 0.13.0 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJC)
@@ -205,6 +205,16 @@ endforeach()
 # on the user's own ROM at build time and passes the generated C here, plus
 # breadbin-recomp/runtime for its headers. The launcher itself ships none; generated
 # C is ROM-derived and never committed. --core recomp turns it on.
+# Decomp overrides (docs/decomp.md): a game's <game>-decomp repo passes its sources
+# (one of them defines bb_dc_get_program()). For now they're only checked against the
+# original code by the decomp_check tool (built on request).
+set(BB_DECOMP_SOURCES "" CACHE STRING "Decomp override sources from a <game>-decomp repo")
+if(BB_DECOMP_SOURCES)
+    add_executable(decomp_check EXCLUDE_FROM_ALL tools/decomp_check.c ${BB_DECOMP_SOURCES})
+    target_link_libraries(decomp_check PRIVATE bb_core)
+    target_compile_options(decomp_check PRIVATE ${BB_WARNINGS})
+endif()
+
 set(BB_RECOMP_SOURCES "" CACHE STRING "Generated C from breadbin-recomp gen (program.c, shard_*.c)")
 set(BB_RECOMP_INCLUDE "" CACHE PATH "breadbin-recomp/runtime (headers for the generated C)")
 set(BB_RECOMP_DEPENDS "" CACHE STRING "Target that generates BB_RECOMP_SOURCES at build time (game repo)")
@@ -282,6 +292,10 @@ if(BB_BUILD_TESTS)
     target_link_libraries(test_recomp PRIVATE bb_core)
     target_compile_options(test_recomp PRIVATE ${BB_WARNINGS})
     add_test(NAME recomp COMMAND test_recomp)
+    add_executable(test_decomp tests/test_decomp.c)
+    target_link_libraries(test_decomp PRIVATE bb_core)
+    target_compile_options(test_decomp PRIVATE ${BB_WARNINGS})
+    add_test(NAME decomp COMMAND test_decomp)
 
     add_executable(test_cart tests/test_cart.c)
     target_link_libraries(test_cart PRIVATE bb_core)
