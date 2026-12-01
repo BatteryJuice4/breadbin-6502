@@ -99,6 +99,15 @@ bool platform_states_dir(const char* game_id, char* out, size_t out_size) {
     return n > 0 && (size_t)n < out_size;
 }
 
+bool platform_coverage_dir(char* out, size_t out_size) {
+    char base[1024];
+    if (!platform_config_dir(base, sizeof(base))) {
+        return false;
+    }
+    int n = snprintf(out, out_size, "%s%ccoverage", base, platform_path_sep());
+    return n > 0 && (size_t)n < out_size;
+}
+
 bool platform_disks_dir(const char* game_id, char* out, size_t out_size) {
     char base[1024];
     if (!game_id || !game_id[0] || !platform_config_dir(base, sizeof(base))) {

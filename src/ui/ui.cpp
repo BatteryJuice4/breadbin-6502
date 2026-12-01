@@ -385,6 +385,9 @@ void tab_rom(ui_state_t* st) {
         ImGui::TextWrapped("%s", st->recomp_status);
         ImGui::PopStyleColor();
     }
+    if (ImGui::Checkbox("Record code", &st->settings->emulation.record_code)) st->act_record_changed = true;
+    dim_text(st->record_status[0] ? st->record_status
+             : "Keeps a map of the game code you play, for building or updating a recompiled version of the game.");
     ImGui::Spacing();
     if (ImGui::Button("Select ROM...")) st->act_select_rom = true;
     if (st->can_swap) {

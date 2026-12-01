@@ -135,11 +135,66 @@ static void test_files(void) {
     free(back);
 }
 
+// The readable report: regions grouped, hottest first, memory areas named, the
+// cycle shares, and the plain-build wording.
+static void test_report(void) {
+    static uint32_t map[CORE_COVERAGE_SIZE], misses[CORE_COVERAGE_SIZE];
+    memset(map, 0, sizeof(map));
+    memset(misses, 0, sizeof(misses));
+    const int ram = 7, kernal_only = 6;        // all RAM except I/O... config 7: BASIC+KERNAL+I/O
+    for (int a = 0x1923; a <= 0x1930; a += 2) { map[a] = 1u << ram; misses[a] = 5; }       // 7 instr, 35 runs
+    map[0xE5B4] = 1u << kernal_only; misses[0xE5B4] = 1000;                                 // hot KERNAL spot
+    map[0x0C7C] = 1u << ram; misses[0x0C7C] = 1;
+    map[0x2000] = 1u << ram;                                                                // ran, had code
+    coverage_report_t r = {
+        .title = "Test Game", .sha1 = "0123456789abcdef0123456789abcdef01234567", .launcher_version = "9.9.9",
+        .generator = "breadbin-recomp 0.3.0", .recomp_status = "On.", .recomp_active = true, .frames = 600,
+        .generated = 9800, .no_code = 100, .frame_end = 80, .interrupt = 20,
+        .map = map, .misses = misses, .map_path = "/x/y.bbcov",
+    };
+    char buf[8192] = "";
+    FILE* f = tmpfile();
+    CHECK(f != NULL, "tmpfile");
+    if (!f) return;
+    coverage_report_print(f, &r);
+    rewind(f);
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    CHECK(strstr(buf, "# Code report: Test Game"), "heading:\n%s", buf);
+    CHECK(strstr(buf, "Session: 600 frames; 10 addresses ran as code."), "session line:\n%s", buf);
+    CHECK(strstr(buf, " 98.00%  generated code"), "generated share:\n%s", buf);
+    CHECK(strstr(buf, "  1.00%  interpreter: no generated code"), "no-code share:\n%s", buf);
+    CHECK(strstr(buf, "9 at 3 places, run 1036 times"), "miss totals:\n%s", buf);
+    const char* k = strstr(buf, "$E5B4");
+    const char* g = strstr(buf, "$1923-$192F");
+    const char* c = strstr(buf, "$0C7C ");
+    CHECK(k && g && c && k < g && g < c, "regions not grouped or not hottest first:\n%s", buf);
+    CHECK(k && strstr(k, "KERNAL ROM") && strstr(k, "KERNAL ROM") < g, "KERNAL area not named:\n%s", buf);
+    CHECK(!strstr(buf, "$2000"), "code that had generated code listed:\n%s", buf);
+
+    // A build without recompiled code only describes the map.
+    r.generator = NULL;
+    f = tmpfile();
+    if (!f) return;
+    coverage_report_print(f, &r);
+    rewind(f);
+    const size_t m = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[m] = 0;
+    fclose(f);
+    CHECK(strstr(buf, "This build has no recompiled code") && !strstr(buf, "generated code\n"),
+          "plain-build report:\n%s", buf);
+    char path[256];
+    CHECK(coverage_report_path("dir", r.sha1, path, sizeof(path)) &&
+          strstr(path, "0123456789abcdef0123456789abcdef01234567.txt"), "report path %s", path);
+}
+
 int main(void) {
     static sysroms_t r;
     sysroms_load_default(&r);
     test_core_tracing(&r);
     test_files();
+    test_report();
     if (failures == 0) printf("test_coverage: all passed\n");
     return failures ? 1 : 0;
 }

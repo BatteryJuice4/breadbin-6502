@@ -50,6 +50,7 @@ typedef struct {
 
 typedef struct {
     bool recompiled;            // run the game's recompiled code where the build has it (docs/recomp.md)
+    bool record_code;           // record the code that runs into <config>/coverage (for recompiled builds)
 } emulation_settings_t;
 
 typedef enum {

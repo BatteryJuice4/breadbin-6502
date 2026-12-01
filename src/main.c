@@ -106,7 +106,10 @@ static struct {
     const char* cli_record;                 // --record FILE: record from the start, save there on exit
     int cli_core;                           // --core: 0 = settings, 1 = recomp, 2 = interp
     const char* cli_coverage;               // --coverage DIR: code coverage maps, one per game SHA-1
-    char coverage_sha1[41];                 // the game the core's coverage map belongs to
+    char coverage_sha1[41];                 // the game the core's coverage map belongs to ("" = not recording)
+    char coverage_dir[1024];                // where it's merged: --coverage DIR or <config>/coverage
+    uint64_t coverage_frames;               // frames recorded this session (for the report)
+    char coverage_title[256];               // the recorded game's name (for the report)
     bool cli_headless;                      // --headless: run --frames N frames without a window, then exit
     bool cli_no_drive;                      // --no-drive: no 1541 even with its ROM installed
     bool cli_checksum;                      // --checksum: print a hash of every frame's picture, sound and state
@@ -657,33 +660,82 @@ static void remember_rom(const char* path) {
     }
 }
 
-// --coverage: merge the core's map into <dir>/<sha1>.bbcov and start over (for
-// the next game, or because the session ends).
-static void coverage_flush(void) {
-    const uint32_t* map = app.core ? core_coverage(app.core) : NULL;
-    if (!app.cli_coverage || !map || !app.coverage_sha1[0]) return;
-    char path[1100], err[1300];
-    if (!coverage_path(app.cli_coverage, app.coverage_sha1, path, sizeof(path))) {
-        fprintf(stderr, "breadbin-6502: coverage: bad folder or game SHA-1\n");
-    } else if (coverage_merge_save(path, app.coverage_sha1, map, core_coverage_opcodes(app.core), err, sizeof(err))) {
-        fprintf(stderr, "breadbin-6502: coverage: %u addresses ran as code this session; merged into %s\n",
-                coverage_count(map), path);
-    } else {
-        fprintf(stderr, "breadbin-6502: coverage: %s\n", err);
-    }
-    core_coverage_clear(app.core);
+// Recording code (--coverage DIR, or the "Record code" setting into <config>/coverage):
+// the core traces every opcode fetch; the map is merged into <dir>/<sha1>.bbcov and a
+// readable report written next to it (<sha1>.txt). The session's map stays in memory
+// (merging it again changes nothing) until another game is loaded.
+static bool coverage_dir_now(char* out, size_t out_size) {
+    if (app.cli_coverage) return snprintf(out, out_size, "%s", app.cli_coverage) < (int)out_size;
+    return app.settings.emulation.record_code && platform_coverage_dir(out, out_size);
 }
 
-// A game was loaded: trace its code from here on (with --coverage).
-static void coverage_begin(const char* sha1) {
-    if (!app.cli_coverage) return;
+static void coverage_flush(void) {
+    const uint32_t* map = app.core ? core_coverage(app.core) : NULL;
+    if (!map || !app.coverage_sha1[0]) return;
+    char path[1100], err[1300];
+    if (!coverage_path(app.coverage_dir, app.coverage_sha1, path, sizeof(path))) {
+        fprintf(stderr, "breadbin-6502: coverage: bad folder or game SHA-1\n");
+        return;
+    }
+    if (!coverage_merge_save(path, app.coverage_sha1, map, core_coverage_opcodes(app.core), err, sizeof(err))) {
+        fprintf(stderr, "breadbin-6502: coverage: %s\n", err);
+        snprintf(app.ui.record_status, sizeof(app.ui.record_status), "Couldn't save: %s", err);
+        return;
+    }
+    const uint32_t n = coverage_count(map);
+    if (app.cli_coverage) {
+        fprintf(stderr, "breadbin-6502: coverage: %u addresses ran as code this session; merged into %s\n", n, path);
+    }
+    coverage_report_t r = {
+        .title = app.coverage_title, .sha1 = app.coverage_sha1, .launcher_version = BB_VERSION,
+        .frames = app.coverage_frames, .map = map, .misses = core_recomp_misses(app.core), .map_path = path,
+    };
+#ifdef BB_HAS_RECOMP
+    const core_recomp_stats_t st = core_recomp_stats(app.core);
+    r.generator = bb_rc_get_program()->generator;
+    r.recomp_status = app.ui.recomp_status;
+    r.recomp_active = core_recomp_active(app.core);
+    r.generated = st.generated;
+    r.no_code = st.no_code;
+    r.frame_end = st.frame_end;
+    r.interrupt = st.interrupt;
+#endif
+    char rpath[1100];
+    if (!coverage_report_path(app.coverage_dir, app.coverage_sha1, rpath, sizeof(rpath)) ||
+        !coverage_report_write(rpath, &r, err, sizeof(err))) {
+        fprintf(stderr, "breadbin-6502: coverage report: %s\n", err);
+    }
+    snprintf(app.ui.record_status, sizeof(app.ui.record_status),
+             "Recording: %u addresses of game code so far this session, saved to %s (report: %s).", n, path, rpath);
+}
+
+// Stop recording (after saving what was recorded).
+static void coverage_stop(void) {
     coverage_flush();
-    if (!core_coverage_enable(app.core, true)) {
+    if (app.core) {
+        core_coverage_enable(app.core, false);
+        core_recomp_misses_enable(app.core, false);
+    }
+    app.coverage_sha1[0] = 0;
+    app.ui.record_status[0] = 0;
+}
+
+// A game was loaded (or recording switched on): trace its code from here on.
+static void coverage_begin(const char* sha1) {
+    coverage_stop();
+    if (!sha1 || !sha1[0] || !coverage_dir_now(app.coverage_dir, sizeof(app.coverage_dir))) return;
+    if (!core_coverage_enable(app.core, true) || !core_recomp_misses_enable(app.core, true)) {
         fprintf(stderr, "breadbin-6502: coverage: out of memory\n");
+        coverage_stop();
         return;
     }
     core_coverage_clear(app.core);
+    core_recomp_misses_clear(app.core);
     snprintf(app.coverage_sha1, sizeof(app.coverage_sha1), "%s", sha1);
+    snprintf(app.coverage_title, sizeof(app.coverage_title), "%s", app.ui.rom_name);
+    app.coverage_frames = 0;
+    snprintf(app.ui.record_status, sizeof(app.ui.record_status),
+             "Recording into %s (saved every few minutes and when you quit).", app.coverage_dir);
 }
 
 // Recompiled code (docs/recomp.md): on when the build has it, the settings (or --core)
@@ -733,6 +785,7 @@ static void recomp_stats(void) {
 
 static void insert_cart(const cart_t* cart, const char* path, rom_status_t status, bool remember) {
     interrupt_replay("another game was loaded");
+    coverage_stop();                    // the old game's map and report, before the machine changes
     eject_media();
     core_insert_cart(app.core, cart);
     recomp_apply(true);
@@ -764,6 +817,7 @@ static void insert_cart(const cart_t* cart, const char* path, rom_status_t statu
 
 static void insert_media(media_image_t* img, const char* path, rom_status_t status, bool remember) {
     interrupt_replay("another game was loaded");
+    coverage_stop();                    // the old game's map and report, before the machine changes
     eject_media();
     if (core_has_cart(app.core)) core_remove_cart(app.core);
     app.media = *img;                   // takes over the image's buffers
@@ -1151,6 +1205,12 @@ static void handle_ui_actions(void) {
         recomp_apply(true);
         app.settings_dirty = true;
     }
+    if (u->act_record_changed) {
+        if (app.settings.emulation.record_code && u->cart_loaded) coverage_begin(u->rom_sha1);
+        else if (!app.settings.emulation.record_code && !app.cli_coverage) coverage_stop();
+        app.settings_dirty = true;
+        save_settings();
+    }
     if (u->act_resume) {
         u->screen = u->menu_return;
         u->capture_action = UI_CAPTURE_NONE;
@@ -1230,7 +1290,7 @@ static void handle_ui_actions(void) {
     }
     u->act_resume = u->act_reset = u->act_quit = u->act_select_rom = u->act_no_cart = false;
     u->act_video_changed = u->act_audio_changed = u->act_input_changed = u->act_load_path = false;
-    u->act_disk_changed = u->act_core_changed = false;
+    u->act_disk_changed = u->act_core_changed = u->act_record_changed = false;
     u->act_confirm_play = u->act_confirm_cancel = u->act_swap_media = false;
     u->act_mods_changed = u->act_mods_rescan = u->act_mod_install = u->act_mod_install_path = false;
     u->act_mod_uninstall = u->act_mods_restart = false;
@@ -1385,6 +1445,8 @@ static void step_frame(void) {
         app.ui.loading_seconds = (float)((double)app.boot.frames / core_frame_rate(app.core));
         if (!autostart_loading(&app.boot)) end_boot();
     }
+    // Recorded code is saved every 5 minutes of play (60 fps), so a crash loses little.
+    if (app.coverage_sha1[0] && ++app.coverage_frames % 18000 == 0) coverage_flush();
     // The DOS has finished writing once the motor stops: keep the save copy current.
     const core_disk_t* disk = media_disk(&app.media);
     if (disk && disk->dirty && !core_drive_motor(app.core)) flush_disk();

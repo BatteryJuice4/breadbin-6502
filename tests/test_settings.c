@@ -65,6 +65,7 @@ static void test_roundtrip(void) {
     a.input.pad_c64_key[GAMEPAD_RB] = CORE_KEY_UPARROW;
     a.input.keyboard = INPUT_KEYBOARD_POSITIONAL;
     a.emulation.recompiled = false;
+    a.emulation.record_code = true;
 
     char text[4096];
     size_t need = settings_serialize(&a, NULL, 0);
@@ -84,6 +85,7 @@ static void test_roundtrip(void) {
           "mod order round-trip");
     CHECK(!strcmp(a.rom_path, b.rom_path), "rom path '%s' vs '%s'", a.rom_path, b.rom_path);
     CHECK(!b.emulation.recompiled, "[emulation] recompiled round-trip");
+    CHECK(b.emulation.record_code, "[emulation] record_code round-trip");
 
     // Truncated buffer: snprintf-style, NUL-terminated, same reported size
     char small[16];

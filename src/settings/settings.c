@@ -141,6 +141,7 @@ bool settings_parse(settings_t* s, const char* text, size_t len,
     toml_datum_t em = toml_get(r.toptab, "emulation");
     if (em.type == TOML_TABLE) {
         tu_get_bool(em, "recompiled", &t.emulation.recompiled, &w, "emulation");
+        tu_get_bool(em, "record_code", &t.emulation.record_code, &w, "emulation");
     }
 
     toml_datum_t in = toml_get(r.toptab, "input");
@@ -261,6 +262,8 @@ size_t settings_serialize(const settings_t* s, char* buf, size_t cap) {
     put(&o, "\n[emulation]\n");
     put(&o, "recompiled = %s   # run the game's recompiled code if this build has it (same frames either way)\n",
         s->emulation.recompiled ? "true" : "false");
+    put(&o, "record_code = %s   # record which code runs (coverage/<game sha1>.bbcov + .txt report in the config folder)\n",
+        s->emulation.record_code ? "true" : "false");
     put(&o, "\n[input]\n");
     put(&o, "joystick_port = %d\n", s->input.joystick_port);
     for (int i = 0; i < INPUT_ACTION_COUNT; i++) {

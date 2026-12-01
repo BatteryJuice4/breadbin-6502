@@ -232,6 +232,20 @@ bool core_recomp_active(const core_t* core);      // set and matching the loaded
 // The disk or tape game being played (its media SHA-1), NULL/"" for none.
 void core_set_media_sha1(core_t* core, const char* sha1);
 uint64_t core_recomp_cycles(const core_t* core);  // cycles run by generated code since reset
+// Where the CPU's cycles went while recompiled code was active (since reset): run by
+// generated code, or by the interpreter because there was no generated code for the
+// instruction, because the frame was about to end, or for an interrupt entry.
+typedef struct {
+    uint64_t generated, no_code, frame_end, interrupt;
+} core_recomp_stats_t;
+core_recomp_stats_t core_recomp_stats(const core_t* core);
+// Optional (off by default, observation only like coverage): per address, how often
+// an opcode fetched there had no generated code (CORE_COVERAGE_SIZE counters,
+// saturating; with coverage on, only fetches it recorded). NULL when off. Survives
+// core_reset; cleared only on request.
+bool core_recomp_misses_enable(core_t* core, bool on);   // false: out of memory
+const uint32_t* core_recomp_misses(const core_t* core);
+void core_recomp_misses_clear(core_t* core);
 
 // ---- write watches (script mods) ---------------------------------------------
 // Record CPU writes to chosen addresses. Events are collected during a frame and

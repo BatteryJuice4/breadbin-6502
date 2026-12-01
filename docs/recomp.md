@@ -54,15 +54,31 @@ the interpreter on PAL and NTSC, with VIC DMA stalls.
 ## Disk and tape games
 
 There's no ROM to analyse, so the code comes from a coverage map: which opcodes ran at
-which addresses. Make one by playing (`--coverage DIR`, merged across sessions), or
-headless with seeded random input (the joystick and the pack's `[input.c64_keys]`):
+which addresses. Make one by playing with **Record code** on (ROM tab; settings
+`[emulation] record_code`; the map goes to `<config>/coverage/<sha1>.bbcov`, merged
+across sessions), with `--coverage DIR`, or headless with seeded random input (the
+joystick and the pack's `[input.c64_keys]`):
 
 ```sh
 breadbin-6502 game.d64 --headless --frames 30000 --random-input 1 --coverage cov
 breadbin-recomp gen --coverage cov/<sha1>.bbcov -o generated
 ```
 
-Code that never ran in the map stays with the interpreter. planetx2-port's
+Code that never ran in the map stays with the interpreter, so a bigger map only means
+more of the game is compiled; nothing in the map needs checking by hand (every function
+is one instruction, used only when that opcode is fetched there). Real play reaches
+code random input doesn't (in Planet X2, a routine run 775,000 times in one session
+that an earlier random-input map had never seen).
+
+## The code report
+
+While recording, the launcher also writes `<sha1>.txt` next to the map (every 5 minutes
+of play, when another game is loaded, and at quit). It covers the session: how many
+addresses ran, and in a build with recompiled code where the CPU's cycles went
+(generated code; interpreter because there was no generated code, for the last cycles
+of a frame, or for an interrupt entry) and the places that had no generated code,
+hottest first, with the memory the CPU saw there. Those are in the map already: rebuild
+to compile them. A hit at `$FFD5` is the KERNAL LOAD trap (instant loading) and stays. planetx2-port's
 `PLANETX2_RECOMP` option is the reference for a game repo.
 
 ## Checking a game

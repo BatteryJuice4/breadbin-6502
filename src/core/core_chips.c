@@ -47,6 +47,9 @@
 // NTSC C64 pixel aspect ratio (8.18 MHz dot clock vs. NTSC square-pixel 6.136 MHz)
 #define CORE_NTSC_PIXEL_ASPECT 0.75f
 
+// Why the interpreter runs while recompiled code is active (core_recomp_stats).
+enum { CORE_RC_WHY_NO_CODE, CORE_RC_WHY_FRAME_END, CORE_RC_WHY_INTERRUPT, CORE_RC_WHY_COUNT };
+
 struct core {
     c64_t sys;
     uint64_t frame_count;
@@ -94,6 +97,9 @@ struct core {
     char media_sha1[41];        // the disk/tape game's SHA-1 (core_set_media_sha1)
     bool rc_match;              // rc_prog->sha1 == cart_sha1 (or media_sha1 without a cartridge)
     uint64_t rc_cycles;
+    uint64_t rc_interp[CORE_RC_WHY_COUNT];  // interpreted cycles while active, by reason
+    int rc_why;                 // why the interpreter runs now (CORE_RC_WHY_*)
+    uint32_t* rc_misses;        // per address: interpreted fetches with no generated entry (or NULL)
 };
 
 #define CORE_KERNAL_LOAD 0xFFD5
@@ -170,6 +176,8 @@ static void core_power_on(core_t* core) {
     core->load_rts = false;
     core->prev_sync = -1;
     core->rc_cycles = 0;
+    memset(core->rc_interp, 0, sizeof(core->rc_interp));
+    core->rc_why = CORE_RC_WHY_NO_CODE;
     memset(core->watch_hits, 0, sizeof(core->watch_hits));
     core->wevent_count = 0;
     core->wevent_overflow = false;
@@ -233,6 +241,7 @@ void core_destroy(core_t* core) {
         free(core->coverage);
         free(core->coverage_ops);
         free(core->rc_first);
+        free(core->rc_misses);
         core_free(core);
     }
 }
@@ -438,10 +447,23 @@ static bool rc_run(core_t* core, uint64_t* io_pins) {
     while (r.pins & M6502_SYNC) {
         const uint16_t a = M6502_GET_ADDR(r.pins);
         const bb_rc_fn fn = rc_lookup(core, a, M6502_GET_DATA(r.pins));
-        if (!fn) break;
-        if (core->cycles_per_frame - core->frame_cycle <= CORE_RC_MARGIN) break;
+        if (!fn) {
+            core->rc_why = CORE_RC_WHY_NO_CODE;
+            // Only real fetches (the coverage hook saw them; not the reset sequence).
+            if (core->rc_misses && (!core->coverage || core->coverage[a]) && core->rc_misses[a] != UINT32_MAX) {
+                core->rc_misses[a]++;
+            }
+            break;
+        }
+        if (core->cycles_per_frame - core->frame_cycle <= CORE_RC_MARGIN) {
+            core->rc_why = CORE_RC_WHY_FRAME_END;
+            break;
+        }
         r.pins = rc_prologue(core, r.cpu.P, r.pins);
-        if ((c->irq_pip & 0x400) || (c->nmi_pip & 0xFC00) || (r.pins & M6502_RES)) break;
+        if ((c->irq_pip & 0x400) || (c->nmi_pip & 0xFC00) || (r.pins & M6502_RES)) {
+            core->rc_why = CORE_RC_WHY_INTERRUPT;
+            break;
+        }
         c->irq_pip &= 0x3FF;    // what the interpreter's SYNC step does
         c->nmi_pip &= 0x3FF;
         fn(&r);
@@ -466,7 +488,10 @@ void core_run_frame(core_t* core) {
     core->frame_cycle = 0;
     const bool rc = core->rc_prog && core->rc_match;
     while (core->frame_cycle < core->cycles_per_frame) {
-        if (rc && (pins & M6502_SYNC) && rc_run(core, &pins)) continue;
+        if (rc) {
+            if ((pins & M6502_SYNC) && rc_run(core, &pins)) continue;
+            core->rc_interp[core->rc_why]++;
+        }
         _c64_tick_devices(sys);
         pins = m6502_tick(&sys->cpu, pins);
         pins = core_after_cpu(core, pins);
@@ -536,6 +561,32 @@ bool core_recomp_active(const core_t* core) {
 
 uint64_t core_recomp_cycles(const core_t* core) {
     return core->rc_cycles;
+}
+
+core_recomp_stats_t core_recomp_stats(const core_t* core) {
+    return (core_recomp_stats_t){
+        .generated = core->rc_cycles,
+        .no_code = core->rc_interp[CORE_RC_WHY_NO_CODE],
+        .frame_end = core->rc_interp[CORE_RC_WHY_FRAME_END],
+        .interrupt = core->rc_interp[CORE_RC_WHY_INTERRUPT],
+    };
+}
+
+bool core_recomp_misses_enable(core_t* core, bool on) {
+    if (on && !core->rc_misses) core->rc_misses = calloc(CORE_COVERAGE_SIZE, sizeof(uint32_t));
+    if (!on) {
+        free(core->rc_misses);
+        core->rc_misses = NULL;
+    }
+    return !on || core->rc_misses;
+}
+
+const uint32_t* core_recomp_misses(const core_t* core) {
+    return core->rc_misses;
+}
+
+void core_recomp_misses_clear(core_t* core) {
+    if (core->rc_misses) memset(core->rc_misses, 0, CORE_COVERAGE_SIZE * sizeof(uint32_t));
 }
 
 int core_memory_config(const core_t* core) {

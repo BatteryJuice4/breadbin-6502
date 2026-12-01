@@ -15,6 +15,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,6 +33,28 @@ bool coverage_merge_save(const char* path, const char* sha1, const uint32_t* map
                          char* err, size_t err_size);
 // Addresses that ran as code at least once.
 uint32_t coverage_count(const uint32_t* map);
+
+// A readable report next to the map (<dir>/<sha1>.txt): what ran this session and,
+// in a build with recompiled code, which code the interpreter still had to run and
+// why. For the person (or tool) updating a game's recompiled build.
+typedef struct {
+    const char* title;              // game name for the heading
+    const char* sha1;
+    const char* launcher_version;
+    const char* generator;          // the generated program's generator, NULL: build has none
+    const char* recomp_status;      // the launcher's status line for it
+    bool recomp_active;
+    uint64_t frames;                // emulated this session
+    uint64_t generated, no_code, frame_end, interrupt;   // core_recomp_stats() cycles
+    const uint32_t* map;            // this session's coverage (CORE_COVERAGE_SIZE masks)
+    const uint32_t* misses;         // core_recomp_misses(), may be NULL
+    const char* map_path;           // where the map was merged
+} coverage_report_t;
+// <dir>/<sha1>.txt; false if it doesn't fit.
+bool coverage_report_path(const char* dir, const char* sha1, char* out, size_t out_size);
+bool coverage_report_write(const char* path, const coverage_report_t* r, char* err, size_t err_size);
+// Writes the report text to an open stream (coverage_report_write's body; tests).
+void coverage_report_print(FILE* f, const coverage_report_t* r);
 
 #ifdef __cplusplus
 }

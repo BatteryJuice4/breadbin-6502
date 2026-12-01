@@ -90,6 +90,8 @@ typedef struct {
     bool act_resume, act_reset, act_quit, act_select_rom, act_no_cart;
     bool act_video_changed, act_audio_changed, act_input_changed, act_disk_changed;
     bool act_core_changed;      // the recompiled-code setting was toggled
+    bool act_record_changed;    // "Record code" was toggled
+    char record_status[2600];    // where recorded code goes, or why it can't be recorded
     bool act_swap_media;        // "Swap disk/tape..." (keeps the machine running)
     bool act_load_path;         // load_path chosen in the built-in browser
     char load_path[SETTINGS_PATH_MAX];

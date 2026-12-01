@@ -46,6 +46,10 @@ Repo-specific rules:
   by piece. ABI 2: several entries per address, `BB_RC_FOLDED` ones need the cartridge
   mapped; disk/tape games match via `core_set_media_sha1()`. Hooks at opcode fetches see
   the registers generated code holds (`bb_rc_cycle` syncs them on SYNC cycles).
+  `core_recomp_stats()` (interpreted cycles by reason) and `core_recomp_misses()`
+  (per-address fetches with no generated code) feed the code report
+  (`coverage_report_print` in `src/debug/coverage.c`), written with the map while
+  recording (`--coverage DIR` or settings `[emulation] record_code` → `<config>/coverage`).
   `src/core/recomp_abi.h` must stay identical to breadbin-recomp's `runtime/bb_rc_abi.h`.
   Interpreter and generated code share `core_after_cpu()` (bus + hooks), so new per-cycle
   hooks go there. Game repos set `BB_RECOMP_SOURCES`/`BB_RECOMP_INCLUDE`; `--core recomp`.

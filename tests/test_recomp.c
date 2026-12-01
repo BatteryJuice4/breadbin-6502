@@ -115,6 +115,7 @@ static void lockstep(core_video_std_t std, const cart_t* cart, const bb_rc_progr
     char why[256] = "";
     CHECK(core_set_recomp(b, prog, why, sizeof(why)), "program refused: %s", why);
     CHECK(core_recomp_active(b), "not active");
+    CHECK(core_recomp_misses_enable(b, true), "miss counters");    // observation only: frames must still match
     const int frames = 300;
     for (int f = 0; f < frames; f++) {
         core_run_frame(a);
@@ -129,6 +130,24 @@ static void lockstep(core_video_std_t std, const cart_t* cart, const bb_rc_progr
     printf("%s: generated code ran %llu of %llu cycles (%.1f%%)\n", std == CORE_VIDEO_NTSC ? "NTSC" : "PAL",
            (unsigned long long)rc, (unsigned long long)total, 100.0 * (double)rc / (double)total);
     CHECK(rc > total / 2, "generated code barely ran");
+    // Every cycle is accounted for, and the reasons make sense for this program: the
+    // boot code in the KERNAL has no generated code, and frames end.
+    const core_recomp_stats_t st = core_recomp_stats(b);
+    CHECK(st.generated == rc, "stats: generated %llu vs %llu", (unsigned long long)st.generated, (unsigned long long)rc);
+    CHECK(st.generated + st.no_code + st.frame_end + st.interrupt == total,
+          "stats don't add up: %llu + %llu + %llu + %llu != %llu", (unsigned long long)st.generated,
+          (unsigned long long)st.no_code, (unsigned long long)st.frame_end, (unsigned long long)st.interrupt,
+          (unsigned long long)total);
+    // (This cartridge never enables interrupts: none are taken.)
+    CHECK(st.no_code > 0 && st.frame_end > 0 && st.interrupt == 0, "stats: reasons %llu %llu %llu",
+          (unsigned long long)st.no_code, (unsigned long long)st.frame_end, (unsigned long long)st.interrupt);
+    const uint32_t* m = core_recomp_misses(b);
+    uint32_t kernal = 0;
+    for (uint32_t i = 0xE000; i < 0x10000; i++) kernal += m[i] != 0;
+    CHECK(kernal > 0, "no misses counted in the KERNAL");
+    CHECK(!m[0x8013] && !m[0x8016] && !m[0x8019], "a miss counted where generated code exists");
+    core_recomp_misses_clear(b);
+    CHECK(!m[0xFF48] && !m[0xEA31], "misses not cleared");
     // A reset keeps the program and starts the same way again.
     core_reset(a);
     core_reset(b);
