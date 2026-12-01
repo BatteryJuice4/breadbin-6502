@@ -78,6 +78,7 @@ struct core {
     int audio_sample_rate;
     uint8_t rom_kernal[0x2000], rom_basic[0x2000], rom_chargen[0x1000];
     uint32_t* coverage;         // CORE_COVERAGE_SIZE masks while tracing, else NULL
+    uint8_t* coverage_ops;      // CORE_COVERAGE_OPS_SIZE bytes: opcodes seen per address
     uint8_t rom_1541[0x4000];
     bool has_1541;
     core_disk_t* disk;          // caller's disk (must stay valid while inserted)
@@ -88,10 +89,10 @@ struct core {
     bool watch_writes;
     // recompiled code (core_set_recomp)
     const bb_rc_program* rc_prog;
-    bb_rc_fn* rc_fn;            // 64K entries while a program is set
-    uint8_t* rc_op;
+    uint32_t* rc_first;         // per address: 1 + index of its first entry in rc_prog (0 = none)
     char cart_sha1[41];         // SHA-1 of the inserted cartridge data (after patches)
-    bool rc_match;              // rc_prog->sha1 == cart_sha1
+    char media_sha1[41];        // the disk/tape game's SHA-1 (core_set_media_sha1)
+    bool rc_match;              // rc_prog->sha1 == cart_sha1 (or media_sha1 without a cartridge)
     uint64_t rc_cycles;
 };
 
@@ -215,8 +216,8 @@ void core_destroy(core_t* core) {
     if (core) {
         c64_discard(&core->sys);
         free(core->coverage);
-        free(core->rc_fn);
-        free(core->rc_op);
+        free(core->coverage_ops);
+        free(core->rc_first);
         core_free(core);
     }
 }
@@ -290,7 +291,11 @@ static uint64_t core_on_fetch(core_t* core, uint64_t pins) {
         for (int i = 0; i < core->num_watches; i++) {
             if (core->watch_pc[i] == addr) core->watch_hits[i]++;
         }
-        if (core->coverage) core->coverage[addr] |= 1u << core_memory_config(core);
+        if (core->coverage) {
+            core->coverage[addr] |= 1u << core_memory_config(core);
+            const uint8_t op = M6502_GET_DATA(pins);
+            core->coverage_ops[(size_t)addr * 32 + (op >> 3)] |= (uint8_t)(1u << (op & 7));
+        }
         core->load_rts = (addr == CORE_KERNAL_LOAD) && core->file_fn && core_trap_load(core);
     }
     if (core->load_rts && addr == CORE_KERNAL_LOAD) {
@@ -361,7 +366,15 @@ uint64_t bb_rc_cycle(bb_rc* r, uint64_t pins) {
     c->irq_pip <<= 1;
     c->nmi_pip <<= 1;
     _c64_tick_devices(&core->sys);
-    pins = core_after_cpu(core, pins);
+    if (pins & M6502_SYNC) {
+        // Hooks at an opcode fetch (the KERNAL LOAD trap) read and set the registers,
+        // which generated code keeps in r->cpu while it runs.
+        c->A = r->cpu.A; c->X = r->cpu.X; c->Y = r->cpu.Y; c->S = r->cpu.S; c->P = r->cpu.P;
+        pins = core_after_cpu(core, pins);
+        r->cpu.A = c->A; r->cpu.X = c->X; r->cpu.Y = c->Y; r->cpu.S = c->S; r->cpu.P = c->P;
+    } else {
+        pins = core_after_cpu(core, pins);
+    }
     return rc_prologue(core, r->cpu.P, pins);
 }
 
@@ -379,6 +392,21 @@ static bool rc_cart_visible(core_t* core, uint16_t addr) {
            (p >= sys->exp_romh && p < sys->exp_romh + sizeof(sys->exp_romh));
 }
 
+// The generated function for the instruction being fetched at addr, or NULL. Several
+// entries can share an address (code loaded or banked in over other code); entries
+// with folded cartridge bytes only count while the cartridge is what the CPU sees.
+static bb_rc_fn rc_lookup(core_t* core, uint16_t addr, uint8_t op) {
+    uint32_t i = core->rc_first[addr];
+    if (!i) return NULL;
+    const bb_rc_program* p = core->rc_prog;
+    for (i--; i < p->count && p->addr[i] == addr; i++) {
+        if (p->opcode[i] != op) continue;
+        if ((p->flags[i] & BB_RC_FOLDED) && !rc_cart_visible(core, addr)) continue;
+        return p->fn[i];
+    }
+    return NULL;
+}
+
 // At an opcode fetch: run generated instructions while allowed. False if none ran.
 static bool rc_run(core_t* core, uint64_t* io_pins) {
     m6502_t* c = &core->sys.cpu;
@@ -388,8 +416,8 @@ static bool rc_run(core_t* core, uint64_t* io_pins) {
     bool ran = false;
     while (r.pins & M6502_SYNC) {
         const uint16_t a = M6502_GET_ADDR(r.pins);
-        const bb_rc_fn fn = core->rc_fn[a];
-        if (!fn || core->rc_op[a] != M6502_GET_DATA(r.pins) || !rc_cart_visible(core, a)) break;
+        const bb_rc_fn fn = rc_lookup(core, a, M6502_GET_DATA(r.pins));
+        if (!fn) break;
         if (core->cycles_per_frame - core->frame_cycle <= CORE_RC_MARGIN) break;
         r.pins = rc_prologue(core, r.cpu.P, r.pins);
         if ((c->irq_pip & 0x400) || (c->nmi_pip & 0xFC00) || (r.pins & M6502_RES)) break;
@@ -428,13 +456,19 @@ void core_run_frame(core_t* core) {
 }
 
 static void rc_update_match(core_t* core) {
-    core->rc_match = core->rc_prog && core->has_cart && !strcmp(core->rc_prog->sha1, core->cart_sha1);
+    const char* game = core->has_cart ? core->cart_sha1 : core->media_sha1;
+    core->rc_match = core->rc_prog && game[0] && !strcmp(core->rc_prog->sha1, game);
+}
+
+void core_set_media_sha1(core_t* core, const char* sha1) {
+    snprintf(core->media_sha1, sizeof(core->media_sha1), "%s", sha1 ? sha1 : "");
+    rc_update_match(core);
 }
 
 bool core_set_recomp(core_t* core, const bb_rc_program* prog, char* why, size_t n) {
     if (!prog) {
-        free(core->rc_fn); free(core->rc_op);
-        core->rc_fn = NULL; core->rc_op = NULL;
+        free(core->rc_first);
+        core->rc_first = NULL;
         core->rc_prog = NULL;
         core->rc_match = false;
         return true;
@@ -443,26 +477,33 @@ bool core_set_recomp(core_t* core, const bb_rc_program* prog, char* why, size_t 
         snprintf(why, n, "recompiled code uses ABI %u, this launcher %u", (unsigned)prog->abi, BB_RC_ABI_VERSION);
         return false;
     }
-    bb_rc_fn* fn = calloc(0x10000, sizeof(bb_rc_fn));
-    uint8_t* op = calloc(0x10000, 1);
-    if (!fn || !op) {
-        free(fn); free(op);
+    uint32_t* first = calloc(0x10000, sizeof(uint32_t));
+    if (!first) {
         snprintf(why, n, "out of memory");
         return false;
     }
-    for (uint32_t i = 0; i < prog->count; i++) {
-        fn[prog->addr[i]] = prog->fn[i];
-        op[prog->addr[i]] = prog->opcode[i];
+    for (uint32_t i = prog->count; i-- > 0;) {
+        if (i + 1 < prog->count && prog->addr[i] > prog->addr[i + 1]) {
+            free(first);
+            snprintf(why, n, "the recompiled code's table isn't sorted");
+            return false;
+        }
+        first[prog->addr[i]] = i + 1;
     }
     core_set_recomp(core, NULL, NULL, 0);
     core->rc_prog = prog;
-    core->rc_fn = fn;
-    core->rc_op = op;
+    core->rc_first = first;
     rc_update_match(core);
     if (!core->rc_match) {
-        snprintf(why, n, core->has_cart ? "the cartridge data (%s) isn't the ROM the code was generated from (%s)"
-                                        : "no cartridge inserted (code is for %s%s)",
-                 core->has_cart ? core->cart_sha1 : "", prog->sha1);
+        if (core->has_cart) {
+            snprintf(why, n, "the cartridge data (%s) isn't the game the code was generated from (%s)",
+                     core->cart_sha1, prog->sha1);
+        } else if (core->media_sha1[0]) {
+            snprintf(why, n, "the disk or tape (%s) isn't the game the code was generated from (%s)",
+                     core->media_sha1, prog->sha1);
+        } else {
+            snprintf(why, n, "no game loaded (code is for %s)", prog->sha1);
+        }
         return false;
     }
     return true;
@@ -482,21 +523,31 @@ int core_memory_config(const core_t* core) {
 }
 
 bool core_coverage_enable(core_t* core, bool on) {
-    if (!on) {
-        free(core->coverage);
-        core->coverage = NULL;
+    if (on && !core->coverage) {
+        core->coverage = calloc(CORE_COVERAGE_SIZE, sizeof(uint32_t));
+        core->coverage_ops = calloc(CORE_COVERAGE_OPS_SIZE, 1);
+        if (core->coverage && core->coverage_ops) return true;
+    } else if (on) {
         return true;
     }
-    if (!core->coverage) core->coverage = calloc(CORE_COVERAGE_SIZE, sizeof(uint32_t));
-    return core->coverage != NULL;
+    free(core->coverage);
+    free(core->coverage_ops);
+    core->coverage = NULL;
+    core->coverage_ops = NULL;
+    return !on;
 }
 
 const uint32_t* core_coverage(const core_t* core) {
     return core->coverage;
 }
 
+const uint8_t* core_coverage_opcodes(const core_t* core) {
+    return core->coverage_ops;
+}
+
 void core_coverage_clear(core_t* core) {
     if (core->coverage) memset(core->coverage, 0, CORE_COVERAGE_SIZE * sizeof(uint32_t));
+    if (core->coverage_ops) memset(core->coverage_ops, 0, CORE_COVERAGE_OPS_SIZE);
 }
 
 uint64_t core_cycle_count(const core_t* core) {

@@ -55,10 +55,16 @@ static void test_core_tracing(const sysroms_t* r) {
     core_key_up(a, CORE_KEY_RESTORE);
     CHECK(map[0xC000] && map[0xC003] && !map[0xC001] && !map[0xC002], "opcode fetches only: %x %x %x",
           map[0xC000], map[0xC001], map[0xC003]);
+    const uint8_t* ops = core_coverage_opcodes(a);
+    CHECK(ops && (ops[0xC000 * 32 + (0xEE >> 3)] & (1 << (0xEE & 7))), "opcode INC recorded at $C000");
+    CHECK(ops && (ops[0xC003 * 32 + (0x4C >> 3)] & (1 << (0x4C & 7))), "opcode JMP recorded at $C003");
+    int bits = 0;
+    for (int i = 0; ops && i < 256; i++) bits += (ops[0xC000 * 32 + (i >> 3)] >> (i & 7)) & 1;
+    CHECK(bits == 1, "one opcode seen at $C000, not %d", bits);
     core_reset(a);
     CHECK(core_coverage(a) == map && map[0xC000], "reset keeps the map");
     core_coverage_clear(a);
-    CHECK(coverage_count(core_coverage(a)) == 0, "clear");
+    CHECK(coverage_count(core_coverage(a)) == 0 && !core_coverage_opcodes(a)[0xC000 * 32 + (0xEE >> 3)], "clear");
     core_coverage_enable(a, false);
     CHECK(core_coverage(a) == NULL, "disable");
     core_destroy(a);
@@ -75,24 +81,55 @@ static void test_files(void) {
     uint32_t* m1 = calloc(CORE_COVERAGE_SIZE, 4);
     uint32_t* m2 = calloc(CORE_COVERAGE_SIZE, 4);
     uint32_t* back = calloc(CORE_COVERAGE_SIZE, 4);
+    uint8_t* o1 = calloc(CORE_COVERAGE_OPS_SIZE, 1);
+    uint8_t* o2 = calloc(CORE_COVERAGE_OPS_SIZE, 1);
+    uint8_t* oback = calloc(CORE_COVERAGE_OPS_SIZE, 1);
+    o1[0x1000 * 32 + 0] = 0x01;             // opcode $00
+    o2[0x1000 * 32 + 31] = 0x80;            // opcode $FF
+    o2[0xFFFF * 32 + 4] = 0x10;             // opcode $24
     m1[0x1000] = 1u << 7;
     m1[0xFFFF] = 0x80000001u;
     m2[0x1000] = 1u << 3;
     m2[0x2000] = 1u << 31;
     char got[41];
-    CHECK(!coverage_load(path, got, back, err, sizeof(err)) && !err[0], "missing file: %s", err);
-    CHECK(coverage_merge_save(path, sha, m1, err, sizeof(err)), "save: %s", err);
-    CHECK(coverage_merge_save(path, sha, m2, err, sizeof(err)), "merge: %s", err);
-    CHECK(coverage_load(path, got, back, err, sizeof(err)) && !strcmp(got, sha), "load: %s", err);
+    CHECK(!coverage_load(path, got, back, NULL, err, sizeof(err)) && !err[0], "missing file: %s", err);
+    CHECK(coverage_merge_save(path, sha, m1, o1, err, sizeof(err)), "save: %s", err);
+    CHECK(coverage_merge_save(path, sha, m2, o2, err, sizeof(err)), "merge: %s", err);
+    CHECK(coverage_load(path, got, back, oback, err, sizeof(err)) && !strcmp(got, sha), "load: %s", err);
+    CHECK(oback[0x1000 * 32] == 0x01 && oback[0x1000 * 32 + 31] == 0x80 && oback[0xFFFF * 32 + 4] == 0x10,
+          "merged opcodes");
+    int nonzero = 0;
+    for (size_t i = 0; i < CORE_COVERAGE_OPS_SIZE; i++) nonzero += oback[i] != 0;
+    CHECK(nonzero == 3, "%d opcode bytes set", nonzero);
     CHECK(back[0x1000] == ((1u << 7) | (1u << 3)) && back[0x2000] == 1u << 31 && back[0xFFFF] == 0x80000001u,
           "merged values");
     CHECK(coverage_count(back) == 3, "count %u", coverage_count(back));
-    CHECK(!coverage_merge_save(path, other, m1, err, sizeof(err)) && err[0], "another game's file overwritten");
+    CHECK(!coverage_merge_save(path, other, m1, NULL, err, sizeof(err)) && err[0], "another game's file overwritten");
+    // A version 1 file (no opcodes) loads and merges.
     FILE* f = fopen(path, "wb");
-    if (f) { fputs("BBCOV1\n", f); fclose(f); }
-    CHECK(!coverage_load(path, got, back, err, sizeof(err)) && err[0], "damaged file accepted");
-    CHECK(!coverage_merge_save(path, sha, m1, err, sizeof(err)), "damaged file overwritten");
+    if (f) {
+        fputs("BBCOV1\n", f);
+        fputs(sha, f);
+        fputc('\n', f);
+        for (size_t i = 0; i < CORE_COVERAGE_SIZE; i++) {
+            const uint8_t v[4] = { i == 0x3000 ? 2 : 0, 0, 0, 0 };
+            fwrite(v, 1, 4, f);
+        }
+        fclose(f);
+    }
+    CHECK(coverage_load(path, got, back, oback, err, sizeof(err)) && back[0x3000] == 2 && !oback[0x1000 * 32],
+          "version 1: %s", err);
+    CHECK(coverage_merge_save(path, sha, m1, o1, err, sizeof(err)), "merge into version 1: %s", err);
+    CHECK(coverage_load(path, got, back, oback, err, sizeof(err)) && back[0x3000] == 2 && back[0x1000] &&
+          oback[0x1000 * 32] == 0x01, "version 1 merged: %s", err);
+    f = fopen(path, "wb");
+    if (f) { fputs("BBCOV2\n", f); fclose(f); }
+    CHECK(!coverage_load(path, got, back, NULL, err, sizeof(err)) && err[0], "damaged file accepted");
+    CHECK(!coverage_merge_save(path, sha, m1, NULL, err, sizeof(err)), "damaged file overwritten");
     remove(path);
+    free(o1);
+    free(o2);
+    free(oback);
     free(m1);
     free(m2);
     free(back);

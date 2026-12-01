@@ -109,6 +109,10 @@ static struct {
     char coverage_sha1[41];                 // the game the core's coverage map belongs to
     bool cli_headless;                      // --headless: run --frames N frames without a window, then exit
     bool cli_no_drive;                      // --no-drive: no 1541 even with its ROM installed
+    bool cli_random;                        // --random-input SEED (with --headless): seeded random play
+    uint32_t random_state;                  // xorshift32 state for --random-input
+    uint8_t random_joy;                     // joystick bits held by --random-input
+    int random_key, random_key_frames;      // C64 key held by --random-input, frames left
     char disks_dir[SETTINGS_PATH_MAX];      // save copies of written disks ("" = no config dir)
     char disk_save_path[SETTINGS_PATH_MAX]; // this disk's save copy ("" = none kept)
     bool fresh_media;                       // the next game load is for a replay: use the original disk
@@ -608,6 +612,7 @@ static void eject_media(void) {
     app.disk_save_path[0] = 0;
     core_set_file_loader(app.core, NULL, NULL);
     core_remove_tape(app.core);
+    core_set_media_sha1(app.core, NULL);
     media_close(&app.media);
     app.booting = false;
     app.ui.loading = false;
@@ -658,7 +663,7 @@ static void coverage_flush(void) {
     char path[1100], err[1300];
     if (!coverage_path(app.cli_coverage, app.coverage_sha1, path, sizeof(path))) {
         fprintf(stderr, "breadbin-6502: coverage: bad folder or game SHA-1\n");
-    } else if (coverage_merge_save(path, app.coverage_sha1, map, err, sizeof(err))) {
+    } else if (coverage_merge_save(path, app.coverage_sha1, map, core_coverage_opcodes(app.core), err, sizeof(err))) {
         fprintf(stderr, "breadbin-6502: coverage: %u addresses ran as code this session; merged into %s\n",
                 coverage_count(map), path);
     } else {
@@ -697,7 +702,7 @@ static void recomp_apply(bool report) {
         snprintf(u->recomp_status, sizeof(u->recomp_status), "Off: the interpreter runs the game.");
     } else if (core_recomp_active(app.core) || core_set_recomp(app.core, bb_rc_get_program(), why, sizeof(why))) {
         snprintf(u->recomp_status, sizeof(u->recomp_status),
-                 "On: the game's code runs as C generated from your ROM by %s. Same frames as the interpreter.",
+                 "On: the game's code runs as C generated from your copy of the game by %s. Same frames as the interpreter.",
                  bb_rc_get_program()->generator);
     } else {
         snprintf(u->recomp_status, sizeof(u->recomp_status), "Not used: %s. The interpreter runs the game.", why);
@@ -779,6 +784,8 @@ static void insert_media(media_image_t* img, const char* path, rom_status_t stat
     fprintf(stderr, "breadbin-6502: %s \"%s\" (sha1 %s)\n", mode, u->rom_name, app.media.sha1);
     set_title(u->rom_name);
     if (remember) remember_rom(path);
+    core_set_media_sha1(app.core, app.media.sha1);
+    recomp_apply(true);
     coverage_begin(app.media.sha1);
     boot_media();
     enter_game();
@@ -1296,6 +1303,42 @@ static void service_scripts(void) {
     while (scriptset_take_log(app.scripts, line, sizeof(line))) fprintf(stderr, "mod %s\n", line);
 }
 
+// --random-input: seeded random play for coverage maps and recompiled-code checks.
+// The joystick changes every 20 frames (on the configured port, when any action is
+// bound); now and then one of the C64 keys the gamepad can press ([input.c64_keys])
+// is held for a few frames, so keyboard-driven games get exercised too.
+static uint32_t random_next(void) {
+    uint32_t x = app.random_state;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return app.random_state = x;
+}
+
+static void random_input(replay_input_t* in, uint32_t frame) {
+    const input_settings_t* cfg = &app.settings.input;
+    bool joy_bound = false;
+    for (int a = 0; a < INPUT_ACTION_COUNT; a++)
+        for (int b = 0; b < INPUT_MAX_BINDS; b++) joy_bound |= cfg->keys[a][b] != 0;
+    if (frame % 20 == 0) app.random_joy = (uint8_t)(random_next() & 0x1F);
+    if (joy_bound) in->joy[cfg->joystick_port == 1 ? 0 : 1] = app.random_joy;
+    int keys[32], n = 0;
+    for (int b = 0; b < 32; b++) {
+        const int k = cfg->pad_c64_key[b];
+        bool seen = false;
+        for (int j = 0; j < n; j++) seen |= keys[j] == k;
+        if (k && !seen) keys[n++] = k;
+    }
+    if (app.random_key && --app.random_key_frames <= 0) {
+        in->keys[in->nkeys].key = (uint8_t)app.random_key;
+        in->keys[in->nkeys++].down = 0;
+        app.random_key = 0;
+    } else if (!app.random_key && n && frame % 6 == 0 && (random_next() & 3) == 0) {
+        app.random_key = keys[random_next() % (uint32_t)n];
+        app.random_key_frames = 3 + (int)(random_next() % 6);
+        in->keys[in->nkeys].key = (uint8_t)app.random_key;
+        in->keys[in->nkeys++].down = 1;
+    }
+}
+
 // One emulated frame and everything that belongs to it: input (live or from a
 // replay; none while loading), script and cheat mods, the frame, autostart,
 // replay bookkeeping. Replays record the player's input; scripts re-run on playback.
@@ -1303,6 +1346,7 @@ static void step_frame(void) {
     replay_input_t in;
     memset(&in, 0, sizeof(in));
     if (app.playing) replay_player_input(&app.player, &in);
+    else if (!app.booting && app.cli_random) random_input(&in, (uint32_t)core_frame_count(app.core));
     else if (!app.booting) input_collect(&in);
     replay_input_t eff = in;
     if (!app.booting) {
@@ -1510,6 +1554,8 @@ static void usage(void) {
         "  --record FILE     record a replay from the start of the game, saved to FILE on exit\n"
         "  --headless        run --frames N emulated frames without a window or input, then\n"
         "                    exit (testing; e.g. with --record to make a regression replay)\n"
+        "  --random-input SEED  with --headless: play with seeded random joystick moves and\n"
+        "                    the keys the gamepad presses ([input.c64_keys]) once loaded\n"
         "  --coverage DIR    trace which addresses run as code (analysis for recompiling),\n"
         "                    merged into DIR/<game sha1>.bbcov on exit; works with --replay\n"
         "  --core recomp|interp  override the \"Recompiled code\" setting for this run (builds\n"
@@ -1539,12 +1585,21 @@ static bool parse_args(int argc, char* argv[]) {
             i++;
         }
         else if (!strcmp(a, "--no-drive"))      { app.cli_no_drive = true; }
+        else if (!strcmp(a, "--random-input") && v) {
+            app.cli_random = true;
+            app.random_state = (uint32_t)strtoul(v, NULL, 0) | 1u;
+            i++;
+        }
         else if (a[0] != '-' && !app.cli_cart)  { app.cli_cart = a; }
         else { usage(); return false; }
     }
     if (app.scale_override < 0 || app.scale_override > 8) app.scale_override = 0;
     if (app.cli_verify && !app.cli_replay) {
         fprintf(stderr, "breadbin-6502: --verify needs --replay FILE\n");
+        return false;
+    }
+    if (app.cli_random && !app.cli_headless) {
+        fprintf(stderr, "breadbin-6502: --random-input needs --headless\n");
         return false;
     }
     if (app.cli_headless && (app.quit_after_frames <= 0 || app.cli_replay)) {
@@ -1683,7 +1738,7 @@ sapp_desc sokol_main(int argc, char* argv[]) {
         fprintf(stderr, "breadbin-6502: failed to create emulator core\n");
         exit(1);
     }
-    recomp_apply(app.cli_core == 1);     // matched again whenever a cartridge goes in
+    recomp_apply(app.cli_core == 1);     // matched again whenever a game is loaded
     app.frame_period = 1.0 / core_frame_rate(app.core);
     app.scripts = scriptset_create();
     app.plugins = pluginset_create();

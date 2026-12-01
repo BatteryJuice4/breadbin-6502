@@ -5,8 +5,12 @@
     configuration, for one game (identified by its ROM/media SHA-1). Sessions are
     merged into the same file, so playing (or replaying) more of the game adds to it.
 
-    .bbcov file: "BBCOV1\n", the SHA-1 as 40 hex characters + "\n", then
-    CORE_COVERAGE_SIZE masks as 32-bit little-endian values (address order).
+    .bbcov file (version 2): "BBCOV2\n", the SHA-1 as 40 hex characters + "\n",
+    CORE_COVERAGE_SIZE masks as 32-bit little-endian values (address order), then
+    the opcodes seen: a 32-bit little-endian count N and N records of a 16-bit
+    little-endian address + the 32-byte opcode set for it (core_coverage_opcodes()
+    layout), ascending addresses. Version 1 files ("BBCOV1\n", no opcode part) still
+    load (no opcodes) and are rewritten as version 2 on the next merge.
 */
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,12 +22,14 @@ extern "C" {
 
 // <dir>/<sha1>.bbcov; false if the SHA-1 isn't 40 hex digits or it doesn't fit.
 bool coverage_path(const char* dir, const char* sha1, char* out, size_t out_size);
-// Loads a map; `map` holds CORE_COVERAGE_SIZE entries. False with err set on a
-// damaged file; false with err "" if there's no file.
-bool coverage_load(const char* path, char sha1[41], uint32_t* map, char* err, size_t err_size);
-// Merges `map` into the file (created if missing; refused if it belongs to
-// another SHA-1) and writes it atomically.
-bool coverage_merge_save(const char* path, const char* sha1, const uint32_t* map, char* err, size_t err_size);
+// Loads a map; `map` holds CORE_COVERAGE_SIZE entries, `ops` (may be NULL)
+// CORE_COVERAGE_OPS_SIZE bytes. False with err set on a damaged file; false with
+// err "" if there's no file.
+bool coverage_load(const char* path, char sha1[41], uint32_t* map, uint8_t* ops, char* err, size_t err_size);
+// Merges `map` and `ops` (may be NULL) into the file (created if missing; refused if
+// it belongs to another SHA-1) and writes it atomically.
+bool coverage_merge_save(const char* path, const char* sha1, const uint32_t* map, const uint8_t* ops,
+                         char* err, size_t err_size);
 // Addresses that ran as code at least once.
 uint32_t coverage_count(const uint32_t* map);
 

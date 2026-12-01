@@ -193,9 +193,15 @@ void core_clear_watches(core_t* core);
 // GAME asserted << 4. (Bank-switching cartridges will add their bank once supported.)
 // Only observes: never part of save states, replays or fingerprints. The map
 // survives core_reset (it accumulates until cleared). The 1541's CPU isn't traced.
+// It also records which opcodes were fetched at each address (code loaded from disk
+// can differ from run to run, or be replaced by other code at the same address).
 #define CORE_COVERAGE_SIZE 0x10000
+#define CORE_COVERAGE_OPS_SIZE (CORE_COVERAGE_SIZE * 32)
 bool core_coverage_enable(core_t* core, bool on);   // false: out of memory
 const uint32_t* core_coverage(const core_t* core);  // CORE_COVERAGE_SIZE masks, NULL when off
+// 32 bytes per address, bit (op & 7) of byte addr*32 + (op >> 3) set = opcode op was
+// fetched there. NULL when off.
+const uint8_t* core_coverage_opcodes(const core_t* core);
 void core_coverage_clear(core_t* core);
 // The memory configuration number (as above) mapped right now.
 int core_memory_config(const core_t* core);
@@ -204,14 +210,19 @@ uint64_t core_cycle_count(const core_t* core);
 
 // Recompiled code (breadbin-recomp, workspace docs/RECOMP_PLAN.md R2). A game repo
 // builds the generated C into its executable (BB_RECOMP_SOURCES) and passes the
-// program here. It only runs while the inserted cartridge's data hashes to the SHA-1
-// it was generated from (so not with patch mods) and only where the cartridge is
-// mapped; everything else, interrupts and the last cycles of each frame stay with
-// the interpreter. Frames, fingerprints and replays are identical either way.
+// program here. It only runs while the game is the one it was generated from: the
+// inserted cartridge's data hashes to its SHA-1 (so not with patch mods), or, with no
+// cartridge, core_set_media_sha1() names it. Code generated from cartridge bytes runs
+// only where the cartridge is mapped; code for RAM (or the system ROMs) reads its
+// operands from memory like the interpreter and runs wherever the expected opcode is
+// fetched. Interrupt entry and the last cycles of each frame stay with the
+// interpreter. Frames, fingerprints and replays are identical either way.
 struct bb_rc_program;
 // NULL removes it. On refusal returns false and says why in `why`.
 bool core_set_recomp(core_t* core, const struct bb_rc_program* program, char* why, size_t why_size);
-bool core_recomp_active(const core_t* core);      // set and matching the inserted cartridge
+bool core_recomp_active(const core_t* core);      // set and matching the loaded game
+// The disk or tape game being played (its media SHA-1), NULL/"" for none.
+void core_set_media_sha1(core_t* core, const char* sha1);
 uint64_t core_recomp_cycles(const core_t* core);  // cycles run by generated code since reset
 
 // ---- write watches (script mods) ---------------------------------------------

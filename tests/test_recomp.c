@@ -79,9 +79,15 @@ static void f8013(bb_rc* r) { inc_abs(r, 0x8013); }
 static void f8016(bb_rc* r) { lda_abs(r, 0x8016); }
 static void f8019(bb_rc* r) { jmp_abs(r, 0x8019); }
 
-static const uint16_t addrs[] = { 0x8009, 0x800B, 0x800E, 0x8010, 0x8013, 0x8016, 0x8019 };
-static const uint8_t ops[] = { 0xA9, 0x8D, 0xA9, 0x8D, 0xEE, 0xAD, 0x4C };
-static const bb_rc_fn fns[] = { f8009, f800b, f800e, f8010, f8013, f8016, f8019 };
+// $8013 has a second entry for another opcode, which must never run (several entries per
+// address: code loaded over other code). These functions read every byte from the bus,
+// so most are marked as such (flags 0, valid wherever the opcode is fetched); the
+// others as folded from cartridge ROM (only while the cartridge is mapped).
+#define F BB_RC_FOLDED
+static const uint16_t addrs[] = { 0x8009, 0x800B, 0x800E, 0x8010, 0x8013, 0x8013, 0x8016, 0x8019 };
+static const uint8_t ops[] = { 0xA9, 0x8D, 0xA9, 0x8D, 0x02, 0xEE, 0xAD, 0x4C };
+static const uint8_t flags[] = { F, F, 0, 0, 0, F, 0, F };
+static const bb_rc_fn fns[] = { f8009, f800b, f800e, f8010, f8016, f8013, f8016, f8019 };
 
 // --------------------------------------------------------------------------------
 static sysroms_t roms;
@@ -145,7 +151,7 @@ int main(void) {
     CHECK(cart_from_bin(img, sizeof(img), 0x8000, &cart, err, sizeof(err)), "cart: %s", err);
     char sha[41];
     sha1_hex(img, sizeof(img), sha);
-    const bb_rc_program prog = { BB_RC_ABI_VERSION, sha, "test", 7, addrs, ops, fns };
+    const bb_rc_program prog = { BB_RC_ABI_VERSION, sha, "test", 8, addrs, ops, flags, fns };
 
     lockstep(CORE_VIDEO_PAL, &cart, &prog);
     lockstep(CORE_VIDEO_NTSC, &cart, &prog);
@@ -153,18 +159,31 @@ int main(void) {
     // Refusals: other cartridge data (as with a patch mod), ABI version, no cartridge.
     char why[256];
     core_t* c = make_core(CORE_VIDEO_PAL);
-    CHECK(!core_set_recomp(c, &prog, why, sizeof(why)) && strstr(why, "no cartridge"), "no cart: %s", why);
+    CHECK(!core_set_recomp(c, &prog, why, sizeof(why)) && strstr(why, "no game"), "no cart: %s", why);
+    // Disk/tape games match by the media SHA-1 the app sets.
+    core_set_media_sha1(c, "0123456789012345678901234567890123456789");
+    CHECK(!core_set_recomp(c, &prog, why, sizeof(why)) && strstr(why, "disk or tape"), "other disk: %s", why);
+    core_set_media_sha1(c, sha);
+    CHECK(core_recomp_active(c), "matching disk SHA-1 accepted");
+    for (int f = 0; f < 10; f++) core_run_frame(c);
+    CHECK(core_recomp_cycles(c) == 0, "ran without the code being fetched");
+    core_set_media_sha1(c, NULL);
+    CHECK(!core_recomp_active(c), "media SHA-1 cleared");
     static cart_t patched;
     patched = cart;
     patched.roml[0x14] ^= 1;    // operand of sta $d011
     core_insert_cart(c, &patched);
     CHECK(!core_recomp_active(c), "patched cart accepted");
-    CHECK(!core_set_recomp(c, &prog, why, sizeof(why)) && strstr(why, "isn't the ROM"), "patched: %s", why);
+    CHECK(!core_set_recomp(c, &prog, why, sizeof(why)) && strstr(why, "isn't the game"), "patched: %s", why);
     for (int f = 0; f < 10; f++) core_run_frame(c);
     CHECK(core_recomp_cycles(c) == 0, "ran on patched data");
     core_insert_cart(c, &cart);
     CHECK(core_recomp_active(c), "re-inserting the matching cart enables it");
     bb_rc_program bad = prog;
+    static const uint16_t unsorted[] = { 0x8009, 0x800B, 0x800E, 0x8010, 0x8013, 0x8019, 0x8016, 0x8019 };
+    bad.addr = unsorted;
+    CHECK(!core_set_recomp(c, &bad, why, sizeof(why)) && strstr(why, "sorted"), "unsorted: %s", why);
+    bad = prog;
     bad.abi = BB_RC_ABI_VERSION + 1;
     CHECK(!core_set_recomp(c, &bad, why, sizeof(why)) && strstr(why, "ABI"), "abi: %s", why);
     CHECK(core_set_recomp(c, NULL, why, sizeof(why)) && !core_recomp_active(c), "remove");

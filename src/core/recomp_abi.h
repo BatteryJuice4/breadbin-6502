@@ -17,14 +17,23 @@
     function or hand over to the interpreter (no code, cart not mapped,
     interrupt due, frame about to end).
 
+    Two kinds of entries (ABI 2): BB_RC_FOLDED ones have operand bytes read from
+    cartridge ROM at generation time and may only run while the cartridge is what
+    the CPU sees at that address. The others read every byte from the bus, like
+    the interpreter, so they're correct wherever their opcode is fetched (code
+    loaded from disk into RAM, the system ROMs).
+
     Pin layout: chips' m6502 (address A0-A15 = bits 0-15, data = bits 16-23).
 */
 #include <stdint.h>
 
-#define BB_RC_ABI_VERSION 1
+#define BB_RC_ABI_VERSION 2
 
 #define BB_RC_RW    (1ULL << 24)    // 1 = read
 #define BB_RC_SYNC  (1ULL << 25)    // opcode fetch
+
+// bb_rc_program.flags
+#define BB_RC_FOLDED 0x01           // operands folded from cartridge ROM (see above)
 
 #define BB_RC_CF (1 << 0)
 #define BB_RC_ZF (1 << 1)
@@ -59,10 +68,11 @@ typedef void (*bb_rc_fn)(bb_rc* r);
 
 typedef struct bb_rc_program {
     uint32_t abi;               // BB_RC_ABI_VERSION
-    const char* sha1;           // ROM the code was generated from
+    const char* sha1;           // game the code was generated from (cartridge data or disk/tape image)
     const char* generator;      // "breadbin-recomp x.y.z"
     uint32_t count;
-    const uint16_t* addr;       // ascending
+    const uint16_t* addr;       // ascending; an address may have several entries (other opcodes)
     const uint8_t* opcode;      // opcode at addr (must match the fetch)
+    const uint8_t* flags;       // BB_RC_FOLDED
     const bb_rc_fn* fn;
 } bb_rc_program;
