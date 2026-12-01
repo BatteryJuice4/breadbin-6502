@@ -216,8 +216,11 @@ default: the game pack's, else PAL),
 and compare every frame), `--verify` (with `--replay`: no window, exit code 0 if every frame
 matched, 1 if not), `--record FILE` and `--headless` (record a replay without a window,
 for regression tests), `--no-drive` (disks through the instant LOAD only), `--coverage DIR`
-(record which addresses run as code, merged into `DIR/<game sha1>.bbcov`; analysis for a
-future recompiler, also works with `--replay`). Set `BREADBIN_NO_NATIVE_DIALOG=1` to
+(record which addresses and opcodes run as code, merged into `DIR/<game sha1>.bbcov`;
+input for the recompiler, also works with `--replay`), `--random-input SEED` (with
+`--headless`: seeded random joystick and gamepad-key play, for coverage maps and test
+replays of any game), `--checksum` (with `--headless` or `--verify`: print hashes of all
+frames' pictures and state, and of the sound), `--core recomp|interp`. Set `BREADBIN_NO_NATIVE_DIALOG=1` to
 always use the built-in file browser.
 
 ## License

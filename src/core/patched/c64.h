@@ -11,6 +11,8 @@
     - VIC-II memory map follows Ultimax mode (ROMH visible at $x000+$3000)
     - optional NTSC machine (c64_desc_t.ntsc): 6567R8 timing in the patched
       m6569.h, NTSC clock for the CPU/SID, NTSC visible area
+    - speed: the datasette isn't ticked while no tape is inserted (its only
+      effect then is clearing the read line, which stays clear)
 */
 /*#
     # 64.h
@@ -605,7 +607,9 @@ static uint64_t _c64_tick_bus(c64_t* sys, uint64_t pins);
 
 static inline void _c64_tick_devices(c64_t* sys) {
     // FIXME: move datasette and floppy tick to end
-    if (sys->c1530.valid) {
+    // BREADBIN PATCH (speed): without a tape the datasette only clears the read line,
+    // which then stays clear.
+    if (sys->c1530.valid && (sys->c1530.size > 0 || (sys->cas_port & C1530_CASPORT_READ))) {
         c1530_tick(&sys->c1530);
     }
     if (sys->c1541.valid) {

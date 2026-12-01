@@ -109,6 +109,8 @@ static struct {
     char coverage_sha1[41];                 // the game the core's coverage map belongs to
     bool cli_headless;                      // --headless: run --frames N frames without a window, then exit
     bool cli_no_drive;                      // --no-drive: no 1541 even with its ROM installed
+    bool cli_checksum;                      // --checksum: print a hash of every frame's picture, sound and state
+    uint64_t checksum, checksum_audio;
     bool cli_random;                        // --random-input SEED (with --headless): seeded random play
     uint32_t random_state;                  // xorshift32 state for --random-input
     uint8_t random_joy;                     // joystick bits held by --random-input
@@ -1303,6 +1305,13 @@ static void service_scripts(void) {
     while (scriptset_take_log(app.scripts, line, sizeof(line))) fprintf(stderr, "mod %s\n", line);
 }
 
+// --checksum: FNV-1a over frames, sound and fingerprints.
+static uint64_t checksum_add(uint64_t h, const void* data, size_t n) {
+    const uint8_t* p = data;
+    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+
 // --random-input: seeded random play for coverage maps and recompiled-code checks.
 // The joystick changes every 20 frames (on the configured port, when any action is
 // bound); now and then one of the C64 keys the gamepad can press ([input.c64_keys])
@@ -1360,6 +1369,12 @@ static void step_frame(void) {
         app.cheats_first = false;
     }
     core_run_frame(app.core);
+    if (app.cli_checksum) {
+        const core_video_t v = core_video(app.core);
+        const uint64_t fp = core_fingerprint(app.core);
+        app.checksum = checksum_add(app.checksum, v.pixels, (size_t)v.width * (size_t)v.height);
+        app.checksum = checksum_add(app.checksum, &fp, sizeof(fp));
+    }
     if (!app.booting) {
         pluginset_after_frame(app.plugins, app.core);
         scriptset_after_frame(app.scripts, app.core);
@@ -1554,6 +1569,8 @@ static void usage(void) {
         "  --record FILE     record a replay from the start of the game, saved to FILE on exit\n"
         "  --headless        run --frames N emulated frames without a window or input, then\n"
         "                    exit (testing; e.g. with --record to make a regression replay)\n"
+        "  --checksum        with --headless or --verify: print hashes of every frame's picture\n"
+        "                    and machine state, and of the sound, at the end (regression checks)\n"
         "  --random-input SEED  with --headless: play with seeded random joystick moves and\n"
         "                    the keys the gamepad presses ([input.c64_keys]) once loaded\n"
         "  --coverage DIR    trace which addresses run as code (analysis for recompiling),\n"
@@ -1585,6 +1602,7 @@ static bool parse_args(int argc, char* argv[]) {
             i++;
         }
         else if (!strcmp(a, "--no-drive"))      { app.cli_no_drive = true; }
+        else if (!strcmp(a, "--checksum"))      { app.cli_checksum = true; app.checksum = app.checksum_audio = 0xCBF29CE484222325ull; }
         else if (!strcmp(a, "--random-input") && v) {
             app.cli_random = true;
             app.random_state = (uint32_t)strtoul(v, NULL, 0) | 1u;
@@ -1692,6 +1710,7 @@ static void check_playable(void) {
 
 // Sound from the core; silent while a disk/tape loads at warp speed.
 static void core_audio(const float* samples, int num_samples, void* user_data) {
+    if (app.cli_checksum) app.checksum_audio = checksum_add(app.checksum_audio, samples, sizeof(float) * (size_t)num_samples);
     if (!app.booting && !app.cli_verify && !app.cli_headless) audio_push(samples, num_samples, user_data);
 }
 
@@ -1785,6 +1804,7 @@ sapp_desc sokol_main(int argc, char* argv[]) {
     if (app.cli_headless) {
         if (!u->cart_loaded) exit(2);
         for (long i = 0; i < app.quit_after_frames; i++) step_frame();
+        if (app.cli_checksum) printf("checksum %016llx audio %016llx\n", (unsigned long long)app.checksum, (unsigned long long)app.checksum_audio);
         stop_recording(NULL);
         coverage_flush();
         recomp_stats();
@@ -1793,6 +1813,7 @@ sapp_desc sokol_main(int argc, char* argv[]) {
     if (app.cli_verify) {
         // headless: every frame of the replay, including disk/tape loading
         while (app.playing) step_frame();
+        if (app.cli_checksum) printf("checksum %016llx audio %016llx\n", (unsigned long long)app.checksum, (unsigned long long)app.checksum_audio);
         coverage_flush();
         recomp_stats();
         exit(app.player.diverged ? 1 : 0);

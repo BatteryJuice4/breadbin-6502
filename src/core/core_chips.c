@@ -11,7 +11,7 @@
 #include "chips/m6502.h"
 #include "chips/m6526.h"
 #include "core/patched/m6569.h" // chips m6569.h + NTSC (6567R8) timing (see header)
-#include "chips/m6581.h"
+#include "core/patched/m6581.h" // chips m6581.h, integer sample sums (see header)
 #include "chips/kbd.h"
 #include "chips/mem.h"
 #include "chips/clk.h"
@@ -358,7 +358,7 @@ static inline uint64_t core_after_cpu(core_t* core, uint64_t pins) {
 
 // The prologue of the interpreter's next tick: interrupt sampling, then RDY stalls
 // (each a full machine cycle). Repeating it is harmless: sampling is idempotent.
-static uint64_t rc_prologue(core_t* core, uint8_t p, uint64_t pins) {
+static uint64_t rc_prologue_slow(core_t* core, uint8_t p, uint64_t pins) {
     m6502_t* c = &core->sys.cpu;
     for (;;) {
         if (!(pins & (M6502_SYNC | M6502_IRQ | M6502_NMI | M6502_RDY | M6502_RES))) return pins;
@@ -371,6 +371,12 @@ static uint64_t rc_prologue(core_t* core, uint8_t p, uint64_t pins) {
         _c64_tick_devices(&core->sys);
         pins = core_after_cpu(core, pins);
     }
+}
+
+// Most cycles have none of these pins: nothing to do (inline, called every cycle).
+static inline uint64_t rc_prologue(core_t* core, uint8_t p, uint64_t pins) {
+    if (!(pins & (M6502_SYNC | M6502_IRQ | M6502_NMI | M6502_RDY | M6502_RES))) return pins;
+    return rc_prologue_slow(core, p, pins);
 }
 
 uint64_t bb_rc_cycle(bb_rc* r, uint64_t pins) {

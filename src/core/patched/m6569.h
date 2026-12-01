@@ -11,6 +11,9 @@
       positions near the right edge and BA timing in those two cycles are
       approximations.
     - the framebuffer is sized for the wider NTSC line (65 * 8 pixels)
+    - speed: the sprites displayed and in range are found once per 8 pixels
+      instead of per pixel, and pixels with no sprite take a path with only the
+      graphics sequencer (same pixels, collisions and state)
 */
 /*#
     # m6569.h
@@ -1085,6 +1088,57 @@ static inline uint16_t _m6569_sunit_decode(m6569_t* vic, uint8_t hpos) {
     return c;
 }
 
+/* BREADBIN PATCH (speed): the same as _m6569_sunit_decode() for one pixel, given
+   which sprites are displayed and in range at this hpos (`active`, nonzero). That set
+   can't change during the 8 pixels of a tick, so the caller works it out once. */
+static inline uint16_t _m6569_sunit_decode_active(m6569_t* vic, uint8_t active) {
+    uint16_t c = 0;
+    m6569_sprite_unit_t* su = &vic->sunit;
+    bool collision = false;
+    const uint8_t mxe = vic->reg.mxe;
+    const uint8_t mmc = vic->reg.mmc;
+    for (size_t i = 0; active; i++, active >>= 1) {
+        if (!(active & 1)) continue;
+        const uint8_t mask = 1 << i;
+        if (su->delay_count[i] == 0) {
+            if ((0 == (su->xexp_count[i]++ & 1)) || (0 == (mxe & mask))) {
+                su->outp[i] = su->shift[i];
+                if (0 == (su->outp2_count[i]++ & 1)) {
+                    su->outp2[i] = su->shift[i];
+                }
+                su->shift[i] <<= 1;
+            }
+            if (mmc & mask) {
+                uint32_t ci = (su->outp2[i] & ((1u<<31)|(1u<<30)))>>30;
+                if (ci != 0) {
+                    if (0 == c) {
+                        c = su->colors[i][ci];
+                    } else {
+                        collision = true;
+                    }
+                    c |= (1<<(8+i));
+                }
+            } else {
+                if (su->outp[i] & (1u<<31)) {
+                    if (0 == c) {
+                        c = su->colors[i][2] | (1<<(24+i));
+                    } else {
+                        collision = true;
+                    }
+                    c |= (1<<(8+i));
+                }
+            }
+        } else {
+            su->delay_count[i]--;
+        }
+    }
+    if (collision) {
+        vic->reg.mcm |= (c>>8);
+        vic->reg.int_latch |= M6569_INT_IMMC;
+    }
+    return c;
+}
+
 /*
     Check for mob-data collision.
 
@@ -1173,10 +1227,41 @@ static inline void _m6569_decode_pixels(m6569_t* vic, uint8_t g_data, uint8_t* d
     uint8_t brd_color = vic->brd.main ? vic->brd.bc : vic->gunit.bg[0];
     const uint8_t mdp = vic->reg.mdp;
     const uint8_t mode = vic->gunit.mode;
+    // BREADBIN PATCH (speed): the sprites displayed and in range at this hpos (constant
+    // for the 8 pixels). Without any, the graphics sequencer alone decides the pixels.
+    uint8_t active = 0;
+    if (su->disp_enabled != 0) {
+        for (size_t i = 0; i < 8; i++) {
+            if ((su->disp_enabled & (1<<i)) && (hpos >= su->h_first[i]) && (hpos <= su->h_last[i])) {
+                active |= (uint8_t)(1<<i);
+            }
+        }
+    }
+    if (!active) {
+        if (brd) {
+            for (size_t i = 0; i < 8; i++) {
+                _m6569_gunit_tick(vic, g_data);
+                dst[i] = brd_color;
+            }
+            return;
+        }
+        #define _M6569_GUNIT_ONLY(decode) \
+            for (size_t i = 0; i < 8; i++) { _m6569_gunit_tick(vic, g_data); dst[i] = (uint8_t)(decode); }
+        switch (mode) {
+            case 0: _M6569_GUNIT_ONLY(_m6569_gunit_decode_mode0(vic)); break;
+            case 1: _M6569_GUNIT_ONLY(_m6569_gunit_decode_mode1(vic)); break;
+            case 2: _M6569_GUNIT_ONLY(_m6569_gunit_decode_mode2(vic)); break;
+            case 3: _M6569_GUNIT_ONLY(_m6569_gunit_decode_mode3(vic)); break;
+            case 4: _M6569_GUNIT_ONLY(_m6569_gunit_decode_mode4(vic)); break;
+            default: _M6569_GUNIT_ONLY(0); break;   // illegal modes: black
+        }
+        #undef _M6569_GUNIT_ONLY
+        return;
+    }
     uint16_t bmc = 0;
     for (size_t i = 0; i < 8; i++) {
         // lower 8 bit sprite color, top 8 bit 'coverage mask'
-        uint16_t sc = _m6569_sunit_decode(vic, hpos);
+        uint16_t sc = _m6569_sunit_decode_active(vic, active);
         _m6569_gunit_tick(vic, g_data);
         // bmc: lower 8 bit color, top 8 bit set (foregreound) or cleared (background)
         switch (mode) {
