@@ -69,7 +69,14 @@ typedef struct {
     int menu_key;                                   // opens/closes the launcher menu
     int quick_save_key, quick_load_key;             // save states, 0 = none
     uint8_t pad_c64_key[32];                        // C64 key each gamepad button presses (0 = none)
+    int keyboard;                                   // INPUT_KEYBOARD_TYPING or _POSITIONAL
 } input_settings_t;
+
+// How the PC keyboard maps to the C64's ([input] keyboard = "typing" | "positional").
+enum {
+    INPUT_KEYBOARD_TYPING = 0,      // characters type as themselves ("shift+2" types '"')
+    INPUT_KEYBOARD_POSITIONAL = 1,  // each PC key is the C64 key in its place, SHIFTs included
+};
 
 typedef struct {
     char rom_path[SETTINGS_PATH_MAX];               // last selected cartridge ("" = none)

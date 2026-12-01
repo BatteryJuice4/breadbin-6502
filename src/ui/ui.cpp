@@ -650,7 +650,27 @@ void tab_input(ui_state_t* st) {
         ImGui::EndTable();
     }
     ImGui::Spacing();
-    dim_text("Other keys type on the C64 keyboard.");
+    ImGui::TextUnformatted("Keyboard:");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Typing", in.keyboard == INPUT_KEYBOARD_TYPING)) {
+        in.keyboard = INPUT_KEYBOARD_TYPING;
+        st->act_input_changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("C64 layout", in.keyboard == INPUT_KEYBOARD_POSITIONAL)) {
+        in.keyboard = INPUT_KEYBOARD_POSITIONAL;
+        st->act_input_changed = true;
+    }
+    if (in.keyboard == INPUT_KEYBOARD_POSITIONAL) {
+        dim_text("Other keys are the C64 key in the same place, both SHIFT keys included (for games that read "
+                 "the keyboard directly). Backtick = <-, Minus = +, Equals = -, [ = @, ] = *, \\ = =, ; = :, "
+                 "' = ;, Insert = pound, Delete = up arrow, Home = CLR/HOME, End = RUN/STOP, Page Up = RESTORE, "
+                 "Tab or Left Ctrl = CTRL, Left Alt = C=.");
+    } else {
+        dim_text("Other keys type on the C64 keyboard: what you type is what the C64 gets. Keys stay down "
+                 "while held. ` = <-, ^ = up arrow, Home = CLR/HOME, End = RUN/STOP, Page Up = RESTORE, "
+                 "Left Ctrl or Tab = CTRL, Left Alt = C=.");
+    }
     ImGui::Spacing();
     int pads = 0;
     for (int i = 0; i < GAMEPAD_MAX; i++) {

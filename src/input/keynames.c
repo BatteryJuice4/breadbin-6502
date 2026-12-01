@@ -113,6 +113,11 @@ static const struct { const char* name; int key; } c64_special[] = {
     { "CrsrUp", CORE_KEY_CSRUP }, { "CrsrDown", CORE_KEY_CSRDOWN },          // launcher 0.10.0+
     { "CrsrLeft", CORE_KEY_CSRLEFT }, { "CrsrRight", CORE_KEY_CSRRIGHT },
     { "LeftArrow", CORE_KEY_LEFTARROW }, { "Plus", '+' }, { "Minus", '-' },
+    { "Ctrl", CORE_KEY_CTRL }, { "Commodore", CORE_KEY_CBM },                 // launcher 0.11.0+
+    { "LShift", CORE_KEY_LSHIFT }, { "RShift", CORE_KEY_RSHIFT },
+    { "UpArrow", CORE_KEY_UPARROW }, { "Pound", '~' }, { "At", '@' }, { "Asterisk", '*' },
+    { "Colon", ':' }, { "Semicolon", ';' }, { "Equals", '=' }, { "Comma", ',' },
+    { "Period", '.' }, { "Slash", '/' }, { "Inst", CORE_KEY_INST },
 };
 
 int input_c64_key_from_name(const char* name) {

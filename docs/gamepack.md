@@ -66,6 +66,9 @@ right = "Right"
 fire  = ["Space", "LCtrl"] # up to two keys per action
 menu  = "Escape"           # opens the launcher menu
 
+[input]
+keyboard = "typing"        # "typing" | "positional" (launcher 0.11.0+, see below)
+
 [input.c64_keys]           # gamepad buttons that press C64 keys (launcher 0.7.0+)
 F1 = "Gamepad_X"           # e.g. a game that starts with F1
 
@@ -119,12 +122,21 @@ opens the menu.
 `[input.c64_keys]` (launcher 0.7.0+) lets gamepad players press the C64 keys a game needs
 outside the joystick, such as F1 to start or F3 for two players: each entry is a C64 key
 name with one gamepad button or a list of them. C64 key names: `F1`-`F8`, `Space`,
-`Return`, `RunStop`, `Restore`, `Del`, `Home`, the letters `A`-`Z` and digits `0`-`9`, and
-(launcher 0.10.0+) `CrsrUp`, `CrsrDown`, `CrsrLeft`, `CrsrRight`, `LeftArrow`, `Plus`, `Minus`.
+`Return`, `RunStop`, `Restore`, `Del`, `Home`, the letters `A`-`Z` and digits `0`-`9`,
+(launcher 0.10.0+) `CrsrUp`, `CrsrDown`, `CrsrLeft`, `CrsrRight`, `LeftArrow`, `Plus`, `Minus`,
+and (launcher 0.11.0+) `Inst`, `UpArrow`, `Pound`, `At`, `Asterisk`, `Colon`, `Semicolon`,
+`Equals`, `Comma`, `Period`, `Slash`, `Ctrl`, `Commodore`, `LShift`, `RShift`.
 Only gamepad buttons can be listed (keyboard players type C64 keys directly), and not
 Start or Guide (they open the menu). A button bound to a key shouldn't also be a joystick
 button. The Input tab lists these bindings; players can change them in their settings
 file (`[input.c64_keys]`, same format).
+
+`[input] keyboard` (launcher 0.11.0+) picks the default keyboard layout; players can
+change it on the Input tab. `"typing"` (the default) sends the characters the player types,
+which suits games that read keys through the KERNAL (most menus, text input, keys like
+`+` or `P`). `"positional"` makes each PC key the C64 key in its place, with both SHIFT
+keys as real keys: for games that scan the keyboard matrix themselves and use SHIFT,
+CTRL or C= as buttons, or several keys at once. Either way keys stay down while held.
 
 ### ROM hashes
 

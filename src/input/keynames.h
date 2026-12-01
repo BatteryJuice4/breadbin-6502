@@ -16,7 +16,10 @@ const char* input_key_name(int keycode);
 int input_key_from_name(const char* name);
 
 // C64 keys that gamepad buttons can press ([input.c64_keys]): "F1".."F8", "Space",
-// "Return", "RunStop", "Restore", "Del", "Home", "A".."Z" and "0".."9". Values are
-// core key codes (CORE_KEY_* / the unshifted character). 0 = unknown.
+// "Return", "RunStop", "Restore", "Del", "Inst", "Home", "CrsrUp/Down/Left/Right",
+// "LeftArrow", "UpArrow", "Plus", "Minus", "Pound", "At", "Asterisk", "Colon",
+// "Semicolon", "Equals", "Comma", "Period", "Slash", "Ctrl", "Commodore", "LShift",
+// "RShift", "A".."Z" and "0".."9". Values are core key codes (CORE_KEY_* / the
+// unshifted character). 0 = unknown.
 int input_c64_key_from_name(const char* name);
 const char* input_c64_key_name(int c64_key);       // NULL if it has no name

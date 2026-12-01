@@ -129,3 +129,15 @@ bool tu_get_c64_keys(toml_datum_t input_table, uint8_t pad_c64_key[32], tu_warn_
     }
     return true;
 }
+
+bool tu_get_keyboard(toml_datum_t input_table, int* out, tu_warn_t* w, const char* sect) {
+    char buf[32];
+    if (!tu_get_string(input_table, "keyboard", buf, sizeof(buf), w, sect)) return false;
+    if (!strcmp(buf, "typing")) *out = 0;
+    else if (!strcmp(buf, "positional")) *out = 1;
+    else {
+        tu_warn(w, "[%s] keyboard: expected \"typing\" or \"positional\"", sect);
+        return false;
+    }
+    return true;
+}

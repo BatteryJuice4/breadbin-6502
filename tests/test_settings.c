@@ -61,6 +61,9 @@ static void test_roundtrip(void) {
     a.input.pad_c64_key[GAMEPAD_X] = CORE_KEY_F1;
     a.input.pad_c64_key[GAMEPAD_BACK] = CORE_KEY_F1;     // two buttons, one key: one list
     a.input.pad_c64_key[GAMEPAD_Y] = 'Y';
+    a.input.pad_c64_key[GAMEPAD_LB] = CORE_KEY_LSHIFT;   // launcher 0.11.0 key names
+    a.input.pad_c64_key[GAMEPAD_RB] = CORE_KEY_UPARROW;
+    a.input.keyboard = INPUT_KEYBOARD_POSITIONAL;
     a.emulation.recompiled = false;
 
     char text[4096];
@@ -99,6 +102,16 @@ static void test_c64_keys(void) {
     CHECK(strstr(warns, "only gamepad buttons") && strstr(warns, "unknown C64 key \"F9\"") && strstr(warns, "always open the menu"),
           "warnings: %s", warns);
     CHECK(s.input.pad_c64_key[GAMEPAD_START] == 0 && s.input.pad_c64_key[GAMEPAD_A] == 0, "refused bindings kept out");
+}
+
+static void test_keyboard_mode(void) {
+    settings_t s;
+    settings_default(&s);
+    CHECK(s.input.keyboard == INPUT_KEYBOARD_TYPING, "typing by default");
+    CHECK(parse(&s, "[input]\nkeyboard = \"positional\"\n") && s.input.keyboard == INPUT_KEYBOARD_POSITIONAL, "positional");
+    CHECK(parse(&s, "[input]\nkeyboard = \"qwerty\"\n") && s.input.keyboard == INPUT_KEYBOARD_POSITIONAL &&
+          strstr(warns, "keyboard"), "unknown value kept out: %s", warns);
+    CHECK(parse(&s, "[input]\nkeyboard = \"typing\"\n") && s.input.keyboard == INPUT_KEYBOARD_TYPING, "typing");
 }
 
 static void test_quick_keys(void) {
@@ -231,6 +244,7 @@ int main(void) {
     test_keynames();
     test_roundtrip();
     test_c64_keys();
+    test_keyboard_mode();
     test_quick_keys();
     test_partial_and_invalid();
     test_files();

@@ -161,6 +161,7 @@ bool settings_parse(settings_t* s, const char* text, size_t len,
         tu_get_keys(in, "quick_save", &t.input.quick_save_key, 1, &w, "input");
         tu_get_keys(in, "quick_load", &t.input.quick_load_key, 1, &w, "input");
         tu_get_c64_keys(in, t.input.pad_c64_key, &w, "input");
+        tu_get_keyboard(in, &t.input.keyboard, &w, "input");
     }
 
     toml_datum_t mods = toml_get(r.toptab, "mods");
@@ -271,6 +272,8 @@ size_t settings_serialize(const settings_t* s, char* buf, size_t cap) {
     put(&o, "gamepad_binds = true   # the lists above include gamepad buttons (\"Gamepad_A\", ...)\n");
     put_keys(&o, "quick_save", &s->input.quick_save_key, 1);
     put_keys(&o, "quick_load", &s->input.quick_load_key, 1);
+    put(&o, "keyboard = \"%s\"   # \"typing\": characters type as themselves; \"positional\": each key is the C64 key in its place\n",
+        s->input.keyboard == INPUT_KEYBOARD_POSITIONAL ? "positional" : "typing");
     put(&o, "\n\n[input.c64_keys]   # gamepad buttons that press C64 keys\n");
     bool done[32] = { false };
     for (int b = 0; b < 32; b++) {

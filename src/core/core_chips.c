@@ -103,6 +103,24 @@ struct core {
 // and resets some chip registers: RAM, colour RAM, the keyboard matrix, the CPU's
 // place in its current instruction and the datasette would carry over from the
 // previous run, so a restarted game wouldn't start from the same state every time
+// Key codes on top of chips' C64 key map (kept in the keyboard state, so registered
+// again after loading a save state).
+static void core_register_keys(c64_t* sys) {
+    // Workaround for a chips keymap bug (@7ef8776): the shifted layer also maps
+    // '0' to the 0 key, overwriting the unshifted entry, so typing '0' sends
+    // SHIFT+0 (which produces nothing). Re-register it unshifted: column 3, line 4.
+    kbd_register_key(&sys->kbd, '0', 3, 4, 0);
+    // The up-arrow key (column 6, line 6) has no character in chips' map: '^'.
+    kbd_register_key(&sys->kbd, '^', 6, 6, 0);
+    // Positional codes: every key of the matrix on its own, no shift added
+    // (CORE_KEY_MATRIX); the two SHIFT keys are keys here too.
+    for (int line = 0; line < 8; line++) {
+        for (int column = 0; column < 8; column++) {
+            kbd_register_key(&sys->kbd, CORE_KEY_MATRIX(column, line), column, line, 0);
+        }
+    }
+}
+
 // (and replays recorded after a restart wouldn't play back).
 static void core_power_on(core_t* core) {
     c64_t* sys = &core->sys;
@@ -135,10 +153,7 @@ static void core_power_on(core_t* core) {
             },
         },
     });
-    // Workaround for a chips keymap bug (@7ef8776): the shifted layer also maps
-    // '0' to the 0 key, overwriting the unshifted entry, so typing '0' sends
-    // SHIFT+0 (which produces nothing). Re-register it unshifted: column 3, line 4.
-    kbd_register_key(&sys->kbd, '0', 3, 4, 0);
+    core_register_keys(sys);
     if (core->has_cart) {
         c64_set_expansion(sys, exrom, game, roml, romh);
         c64_reset(sys);
@@ -736,6 +751,7 @@ bool core_load_state(core_t* core, const uint8_t* buf, size_t size) {
     memcpy(state_tmp.c1530.buf, sys->c1530.buf, sys->c1530.size);
     if (!c64_load_snapshot(&core->sys, C64_SNAPSHOT_VERSION, &state_tmp)) return false;
     memset(core->sys.kbd.key_buffer, 0, sizeof(core->sys.kbd.key_buffer));
+    core_register_keys(&core->sys);     // states from older launchers lack some key codes
     core->frame_count = h.frame_count;
     core->joy[0] = h.joy[0];
     core->joy[1] = h.joy[1];

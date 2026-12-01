@@ -31,3 +31,5 @@ bool tu_get_keys(toml_datum_t tab, const char* key, int* out, int max, tu_warn_t
 // [input.c64_keys]: C64 key name = gamepad button(s), e.g. F1 = "Gamepad_X". Fills
 // pad_c64_key (indexed by gamepad button) when the table is present; returns whether it was.
 bool tu_get_c64_keys(toml_datum_t input_table, uint8_t pad_c64_key[32], tu_warn_t* w, const char* sect);
+// "keyboard" in an [input] table: "typing" -> 0, "positional" -> 1 (INPUT_KEYBOARD_*).
+bool tu_get_keyboard(toml_datum_t input_table, int* out, tu_warn_t* w, const char* sect);

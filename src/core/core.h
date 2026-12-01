@@ -74,7 +74,15 @@ enum {
     CORE_KEY_LEFTARROW= 0x04,
     CORE_KEY_F1 = 0xF1, CORE_KEY_F2 = 0xF2, CORE_KEY_F3 = 0xF3, CORE_KEY_F4 = 0xF4,
     CORE_KEY_F5 = 0xF5, CORE_KEY_F6 = 0xF6, CORE_KEY_F7 = 0xF7, CORE_KEY_F8 = 0xF8,
+    CORE_KEY_UPARROW  = '^',    // the C64's up-arrow key
 };
+// Positional key codes 0x80-0xBF: one key of the C64's keyboard matrix by its place
+// (column and line as in chips' c64.h key map), pressed with no SHIFT added or
+// taken away. Both SHIFT keys are keys like any other here:
+#define CORE_KEY_MATRIX(column, line) (0x80 + (line) * 8 + (column))
+#define CORE_KEY_LSHIFT CORE_KEY_MATRIX(7, 1)
+#define CORE_KEY_RSHIFT CORE_KEY_MATRIX(4, 6)
+#define CORE_KEY_IS_MATRIX(k) ((k) >= 0x80 && (k) < 0xC0)
 
 // Framebuffer: one byte per pixel, value = C64 color index 0..15.
 // Palette conversion happens in the video module (display-only).

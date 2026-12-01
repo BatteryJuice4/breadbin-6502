@@ -1,9 +1,11 @@
 // Gamepads without hardware: the evdev model fed with made-up devices and
 // events (Linux), the axis thresholds, and the path into the C64 joystick
-// (bindings, short taps, buttons held over from the menu).
+// (bindings, short taps, buttons held over from the menu). Also the keyboard
+// path (typing and positional modes) with made-up sokol events.
 #include "input/input.h"
 #include "input/keynames.h"
 #include "platform/gamepad.h"
+#include "rom/sysroms.h"
 #include "settings/settings.h"
 #if defined(__linux__) || defined(__FreeBSD__)
 #include "platform/gamepad_evdev.h"
@@ -213,8 +215,171 @@ static void test_c64_keys(void) {
     CHECK(in.nkeys == 0, "a button held from the menu doesn't press its key");
 }
 
+// ---- keyboard ----------------------------------------------------------------
+static void key(sapp_event_type t, sapp_keycode k, bool repeat) {
+    sapp_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = t;
+    ev.key_code = k;
+    ev.key_repeat = repeat;
+    input_handle_event(&ev);
+}
+static void chr(uint32_t c) {
+    sapp_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SAPP_EVENTTYPE_CHAR;
+    ev.char_code = c;
+    input_handle_event(&ev);
+}
+// The frame's key events as "+A -A ..." (+ down, - up; codes in hex past 0x7E).
+static const char* frame_keys(void) {
+    static char buf[256];
+    replay_input_t in;
+    input_collect(&in);
+    buf[0] = 0;
+    for (int i = 0; i < in.nkeys; i++) {
+        char one[16];
+        const int k = in.keys[i].key;
+        if (k > 0x20 && k < 0x7F) snprintf(one, sizeof(one), "%s%c%c", i ? " " : "", in.keys[i].down ? '+' : '-', k);
+        else snprintf(one, sizeof(one), "%s%c%02X", i ? " " : "", in.keys[i].down ? '+' : '-', k);
+        strcat(buf, one);
+    }
+    return buf;
+}
+
+static void test_keyboard_typing(void) {
+    settings_t s;
+    settings_default(&s);
+    for (int a = 0; a < INPUT_ACTION_COUNT; a++)
+        for (int b = 0; b < INPUT_MAX_BINDS; b++) s.input.keys[a][b] = 0;   // all keys type
+    input_init(&s.input);
+    frame_keys();
+    // A letter stays down while held; auto-repeat doesn't press it again.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_A, false); chr('a');
+    CHECK(!strcmp(frame_keys(), "+A"), "a down: %s", frame_keys());
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_A, true); chr('a');
+    CHECK(!strcmp(frame_keys(), ""), "repeat");
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_A, false);
+    CHECK(!strcmp(frame_keys(), "-A"), "a up");
+    // Shifted characters are the C64 character ('!' = SHIFT+1 there too).
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_LEFT_SHIFT, false);
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_1, false); chr('!');
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_1, false);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_LEFT_SHIFT, false);
+    CHECK(!strcmp(frame_keys(), "+! -!"), "shift+1: %s", frame_keys());
+    // ^ is the up-arrow key; ` is <- and types no character.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_6, false); chr('^');
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_GRAVE_ACCENT, false); chr('`');
+    CHECK(!strcmp(frame_keys(), "+^ +04"), "^ and `");
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_6, false);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_GRAVE_ACCENT, false);
+    CHECK(!strcmp(frame_keys(), "-^ -04"), "released");
+    // CTRL + digit (no CHAR event from the host): CTRL and the plain 1 key.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_LEFT_CONTROL, false);
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_1, false);
+    CHECK(!strcmp(frame_keys(), "+0E +1"), "ctrl+1: %s", frame_keys());
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_1, false);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_LEFT_CONTROL, false);
+    CHECK(!strcmp(frame_keys(), "-1 -0E"), "ctrl+1 up");
+    // C= + letter, even if the host does send a character.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_LEFT_ALT, false);
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_D, false); chr(0xE6);
+    CHECK(!strcmp(frame_keys(), "+0F +D"), "C=+D: %s", frame_keys());
+    // Focus lost while keys are held: everything comes up.
+    input_release_all();
+    CHECK(!strcmp(frame_keys(), "-0F -D") || !strcmp(frame_keys(), "-D -0F"), "release all");
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_D, false);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_LEFT_ALT, false);
+    CHECK(!strcmp(frame_keys(), ""), "late key-ups after release all");
+    // A character without a key event (input method): a short press.
+    chr('z');
+    CHECK(!strcmp(frame_keys(), "+Z -Z"), "char only");
+    // Two host keys typing the same C64 key: it stays down until both are up.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_EQUAL, false); chr('+');
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_KP_ADD, false); chr('+');
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_EQUAL, false);
+    CHECK(!strcmp(frame_keys(), "++"), "+ held twice: %s", frame_keys());
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_KP_ADD, false);
+    CHECK(!strcmp(frame_keys(), "-+"), "+ released");
+}
+
+static void test_keyboard_positional(void) {
+    settings_t s;
+    settings_default(&s);
+    for (int a = 0; a < INPUT_ACTION_COUNT; a++)
+        for (int b = 0; b < INPUT_MAX_BINDS; b++) s.input.keys[a][b] = 0;
+    s.input.keyboard = INPUT_KEYBOARD_POSITIONAL;
+    input_init(&s.input);
+    frame_keys();
+    char want[64];
+    // SHIFT is a key; shift+2 is SHIFT and the 2 key (the C64 makes '"' of it).
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_RIGHT_SHIFT, false);
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_2, false); chr('@');
+    snprintf(want, sizeof(want), "+%02X +%02X", CORE_KEY_RSHIFT, CORE_KEY_MATRIX(3, 7));
+    CHECK(!strcmp(frame_keys(), want), "rshift+2: want %s", want);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_2, false);
+    key(SAPP_EVENTTYPE_KEY_UP, SAPP_KEYCODE_RIGHT_SHIFT, false);
+    snprintf(want, sizeof(want), "-%02X -%02X", CORE_KEY_MATRIX(3, 7), CORE_KEY_RSHIFT);
+    CHECK(!strcmp(frame_keys(), want), "released");
+    // The C64's ':' is where the PC's ';' is; RETURN; cursor up keeps its meaning.
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_SEMICOLON, false); chr(';');
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_ENTER, false);
+    key(SAPP_EVENTTYPE_KEY_DOWN, SAPP_KEYCODE_UP, false);
+    snprintf(want, sizeof(want), "+%02X +%02X +0B", CORE_KEY_MATRIX(5, 5), CORE_KEY_MATRIX(1, 0));
+    CHECK(!strcmp(frame_keys(), want), "; enter up: want %s", want);
+    input_release_all();
+    frame_keys();
+    // Every letter and digit has a place.
+    for (int k = SAPP_KEYCODE_A; k <= SAPP_KEYCODE_Z; k++) {
+        key(SAPP_EVENTTYPE_KEY_DOWN, (sapp_keycode)k, false);
+        replay_input_t in;
+        input_collect(&in);
+        CHECK(in.nkeys == 1 && CORE_KEY_IS_MATRIX(in.keys[0].key), "letter %c", 'A' + (k - SAPP_KEYCODE_A));
+        key(SAPP_EVENTTYPE_KEY_UP, (sapp_keycode)k, false);
+        input_collect(&in);
+    }
+}
+
+// Is screen code sc anywhere on the text screen?
+static bool on_screen(const core_t* c, uint8_t sc) {
+    for (uint16_t a = 0x0400; a < 0x0400 + 1000; a++)
+        if ((core_ram_read(c, a) & 0x7F) == sc) return true;
+    return false;
+}
+
+// The positional codes reach the C64's keyboard matrix: SHIFT and the 2 key held
+// make the KERNAL type '"' at the BASIC prompt; '^' types the up arrow.
+static void test_keyboard_core(void) {
+    static sysroms_t roms;
+    sysroms_load_default(&roms);
+    core_t* c = core_create(&(core_desc_t){
+        .video_std = CORE_VIDEO_PAL,
+        .rom_kernal = roms.kernal, .rom_kernal_size = sizeof(roms.kernal),
+        .rom_basic = roms.basic, .rom_basic_size = sizeof(roms.basic),
+        .rom_chargen = roms.chargen, .rom_chargen_size = sizeof(roms.chargen),
+    });
+    for (int f = 0; f < 250; f++) core_run_frame(c);   // to the BASIC prompt
+    CHECK(!on_screen(c, 0x22) && !on_screen(c, 0x1E), "quote or up arrow on screen before typing");
+    core_key_down(c, CORE_KEY_LSHIFT);
+    core_key_down(c, CORE_KEY_MATRIX(3, 7));             // the 2 key
+    for (int f = 0; f < 3; f++) core_run_frame(c);
+    core_key_up(c, CORE_KEY_MATRIX(3, 7));
+    core_key_up(c, CORE_KEY_LSHIFT);
+    for (int f = 0; f < 3; f++) core_run_frame(c);
+    CHECK(on_screen(c, 0x22), "SHIFT+2 didn't type a quote");
+    core_key_down(c, CORE_KEY_UPARROW);
+    for (int f = 0; f < 3; f++) core_run_frame(c);
+    core_key_up(c, CORE_KEY_UPARROW);
+    for (int f = 0; f < 3; f++) core_run_frame(c);
+    CHECK(on_screen(c, 0x1E), "^ didn't type the up arrow");
+    core_destroy(c);
+}
+
 int main(void) {
     test_axis_buttons();
+    test_keyboard_typing();
+    test_keyboard_positional();
+    test_keyboard_core();
 #if defined(__linux__) || defined(__FreeBSD__)
     test_evdev();
 #endif
@@ -224,6 +389,6 @@ int main(void) {
         fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
     }
-    printf("gamepad: all tests passed\n");
+    printf("gamepad and keyboard: all tests passed\n");
     return 0;
 }

@@ -239,8 +239,21 @@ static void test_files(int argc, char** argv) {
     }
 }
 
+static void test_keyboard_mode(void) {
+    gamepack_t p;
+    settings_t d;
+    settings_default(&d);
+    CHECK(parse(&p, &d, "id = \"k\"\ntitle = \"K\"\n[input]\nkeyboard = \"positional\"\n[input.c64_keys]\nRShift = \"Gamepad_RB\"\n"),
+          "parse: %s", err);
+    CHECK(d.input.keyboard == INPUT_KEYBOARD_POSITIONAL && !warns[0], "pack sets positional (%s)", warns);
+    CHECK(d.input.pad_c64_key[GAMEPAD_RB] == CORE_KEY_RSHIFT, "RShift key name");
+    settings_default(&d);
+    CHECK(parse(&p, &d, "id = \"k\"\ntitle = \"K\"\n") && d.input.keyboard == INPUT_KEYBOARD_TYPING, "default typing");
+}
+
 int main(int argc, char** argv) {
     test_documented_keys();
+    test_keyboard_mode();
     test_files(argc, argv);
     test_full();
     test_required_and_invalid();

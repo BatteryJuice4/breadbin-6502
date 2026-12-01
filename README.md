@@ -174,15 +174,25 @@ You can also pass `--sysroms <folder>`.
 | Typing, Enter, Backspace | keyboard, RETURN, DEL |
 | Cursor keys | cursor keys |
 | Home / End / Insert / Page Up | CLR/HOME, RUN/STOP, INST, RESTORE |
-| Left Ctrl / Left Alt | CTRL / C= |
+| Left Ctrl or Tab / Left Alt | CTRL / C= |
 | `` ` `` (left of 1) | ← (the C64's left-arrow key) |
+| `^` | ↑ (the C64's up-arrow key) |
 | F1–F8 | F1–F8 |
 | Keypad 8/2/4/6, Keypad 0 or Right Ctrl | joystick and fire (port 2 by default; some games use port 1) |
 | F9 / F10 | quick save / quick load (the C64 has no F9/F10 keys) |
 | F11 | toggle fullscreen |
 | Esc | launcher menu |
 
-Keys bound to the joystick don't type on the C64 keyboard. Everything else does.
+Keys bound to the joystick don't type on the C64 keyboard. Everything else does, and
+stays down for as long as you hold it. CTRL and C= combinations work (CTRL+1 for a
+colour, for example).
+
+**Keyboard layout** (Input tab, settings `[input] keyboard`): **Typing** (the default)
+sends the character you type, so `"` is Shift+' on a PC keyboard and SHIFT+2 on the C64.
+**C64 layout** (`"positional"`) makes every PC key the C64 key in the same place, with
+both SHIFT keys as real keys, for games that read the keyboard themselves (SHIFT as a
+button, two keys at once). There: Minus = `+`, Equals = `-`, `[` = `@`, `]` = `*`,
+`\` = `=`, `;` = `:`, `'` = `;`, Insert = £, Delete = ↑; the rest as in the table.
 
 **Gamepads** (Linux, FreeBSD, Windows and macOS) work out of the box and
 can be plugged in at any time: d-pad or left stick to move, A or B to fire, Start to open
